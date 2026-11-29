@@ -104,7 +104,7 @@ export interface HistoryPage { rows: HistoryRow[]; page: number; pages: number; 
 // GET /api/history?acct&q&d&s&page -> HistoryPage; GET /api/system[?reclaim=1] -> ApiSystem; GET /api/device[?dv=mobile|web] -> ApiDevice;
 // GET /api/session/<acct>/<sid>[?page=] -> ApiSession (404 when unknown); POST /api/usage/refresh -> 202 { ok: true }
 export interface UsageAcctFull extends UsageAcct {
-  qkey: string; cc: boolean;                                   // claude-quota's name for the account; whether ccusage answered at all
+  qkey: string; cc: boolean;                                   // claude-quota's name for the account; whether ccstat answered at all
   models: Array<{ name: string; cost: number }>;               // today's spend by model, dearest first
   days: Array<{ d: string; cost: number; models: string[] }>;  // last 7 days, newest first
   sess: Array<{ sid: string; cost: number; models: string[] }>; // dearest sessions of the week, <=6

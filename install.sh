@@ -398,7 +398,7 @@ layer_infra(){
   echo "  chat streaming needs the MATCHING mows-agent installed too — the dashboard spawns it by"
   echo "  absolute path, so a stale ~/.local/bin/mows-agent silently un-streams chat. Run './install.sh --agents'"
   echo "  in the same deploy and check it: grep -c -- --stream ~/.local/bin/mows-agent  (expect > 0)"
-  echo "  optional, for the dashboard system panel's spend metrics: sudo npm i -g ccusage"
+  echo "  optional, for the dashboard system panel's spend metrics: ccstat (cargo install --git https://github.com/hydai/ccstat, binary in /usr/local/bin)"
   echo "  (limits come from the agy layer's claude-quota; both degrade gracefully when absent)"
 
   echo "-- Android web console (infra/droid/ — OPTIONAL; full walkthrough: infra/droid/SETUP.md) --"

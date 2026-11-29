@@ -548,13 +548,13 @@ export async function readBody(req) {
 
 // ---------- system + usage panel (host metrics, claude limits, spend) ----------
 // One-step visibility of the box the harness runs on. Host numbers are sync reads
-// (/proc, statfs) cached 5s; usage numbers shell out (claude-quota, ccusage per
+// (/proc, statfs) cached 5s; usage numbers shell out (claude-quota, ccstat per
 // account) so they're collected in the background and cached
-// 10 min — a page load NEVER waits on them (first load shows "collecting…"). ccusage parses every transcript on the box (~1 GB of
+// 10 min — a page load NEVER waits on them (first load shows "collecting…"). ccstat (was ccusage until 2026-11-29) parses every transcript on the box (~1 GB of
 // JSONL, a 1 GB node process each): the eight calls run ONE at a time under nice/ionice idle, since eight at once every 5 min
 // put a 4-core box into 80 % I/O wait and 3 GB of swap, which the terminals felt as lag (2026-10-12).
 // Optional dependencies, each degrading gracefully when absent: claude-quota
-// (agy layer) -> limits render "?", ccusage (`sudo npm i -g ccusage`) -> spend
+// (agy layer) -> limits render "?", ccstat (Rust, hydai/ccstat, built from source into /usr/local/bin — no aarch64 release) -> spend
 // cards say so.
 export const GB = n => (n / 1073741824).toFixed(1);
 
@@ -603,7 +603,7 @@ export const runAsCode = (envs, cmd, args, t = 30000) => new Promise(r =>
 // lives in this one script, called the same way every other tmux-mutating action is.
 export const WEBTERM_SH = process.env.WEBTERM_SH || '/opt/claude-dashboard/web-term.sh';
 
-// runAs, in a cgroup scope of its own with its own memory cap. For ccusage, which holds an account's every transcript in memory: 513 MB
+// runAs, in a cgroup scope of its own with its own memory cap. For ccstat (ccusage before 2026-11-29), which holds an account's every transcript in memory: 513 MB
 // for the work account on 2026-10-29, past this unit's MemoryMax=400M. As a child of the unit, its OOM killed the whole dashboard, and
 // usage() runs at boot, so the unit restarted into the same kill every ~10 s (170 times in an hour). In its own scope an OOM costs only
 // the spend cards ("?"). Root only (systemd-run --scope on the system manager); a non-root dev box runs it plainly.
@@ -623,41 +623,49 @@ async function collectUsage(force) {
   if (force) await runAs([], 'claude-quota', ['--refresh'], 20000);
   const today = new Date().toISOString().slice(0, 10);
   const wk0iso = new Date(Date.now() - 6 * 86400e3).toISOString().slice(0, 10);
-  const ymd = wk0iso.replace(/-/g, ''), ym1 = today.replace(/-/g, '').slice(0, 6) + '01';
+  const ym = today.slice(0, 7);
   const qline = await runAs([], 'claude-quota', ['--line'], 15000);
   const quota = {}; // "personal 5h 8.0% wk 18.0% | work 5h 11.0% wk 44.0% (threshold 70%)"
   for (const m of qline.matchAll(/(\w+) 5h ([\d.?]+)% wk ([\d.?]+)%/g))
     quota[m[1]] = { h5: isNaN(parseFloat(m[2])) ? null : parseFloat(m[2]), wk: isNaN(parseFloat(m[3])) ? null : parseFloat(m[3]) };
   const thr = +(qline.match(/threshold (\d+)/) || [])[1] || 70;
   const accts = {};
-  const cc = (env, args, t) => runScoped(env, 'nice', ['-n', '19', 'ionice', '-c', '3', 'ccusage', ...args], t).then(jp);
+  // ccstat (snake_case JSON; no per-model breakdown or burn rate, so both are derived below). --utc: `today` above is a UTC date.
+  const cc = (env, args, t) => runScoped(env, 'nice', ['-n', '19', 'ionice', '-c', '3', 'ccstat', ...args], t).then(jp);
   for (const a of UACCTS) {
-    const env = ['CLAUDE_CONFIG_DIR=' + a.dir];
+    // ccstat ignores CLAUDE_CONFIG_DIR and always reads $HOME/.claude, CLAUDE_DATA_PATH only ADDING a path; an empty HOME
+    // leaves just the account's own dir (else both accounts showed the personal one's spend).
+    const env = ['HOME=/nonexistent', 'CLAUDE_DATA_PATH=' + a.dir];
     // one daily call covers today AND the week: per-day rows since 7 days ago + totals
-    const dj = await cc(env, ['daily', '--json', '--since', ymd, '--breakdown']);
-    const mj = await cc(env, ['monthly', '--json', '--since', ym1]);
-    const sj = await cc(env, ['session', '--json'], 60000);
+    const dj = await cc(env, ['daily', '--json', '--utc', '--since', wk0iso]);
+    const tj = await cc(env, ['daily', '--json', '--utc', '--since', today, '--detailed']); // per-entry rows -> today's per-model split
+    const mj = await cc(env, ['monthly', '--json', '--utc', '--since', ym]);
+    const sj = await cc(env, ['session', '--json', '--since', wk0iso], 60000);
     const bj = await cc(env, ['blocks', '--json', '--active']);
     const rows = (dj && dj.daily) || [];
-    const d0 = rows.find(r => r.period === today) || null;
-    const models = (d0 && d0.modelBreakdowns || []).map(m => ({ name: m.modelName, cost: m.cost || 0 }))
-      .sort((x, y) => y.cost - x.cost);
+    const d0 = rows.find(r => r.date === today) || null;
+    const byModel = {};
+    for (const e of ((tj && tj.daily || []).find(r => r.date === today) || {}).entries || [])
+      byModel[e.model] = (byModel[e.model] || 0) + (e.cost || 0);
+    const models = Object.entries(byModel).map(([name, cost]) => ({ name, cost })).sort((x, y) => y.cost - x.cost);
     const blk = (bj && bj.blocks && bj.blocks[0]) || null;
-    const sess = (((sj && sj.session) || [])
-      .filter(s => ((s.metadata && s.metadata.lastActivity) || '') >= wk0iso)
-      .map(s => ({ sid: s.period || '', cost: s.totalCost || 0, models: (s.modelsUsed || []).map(mshort) }))
+    const sess = (((sj && sj.sessions) || [])
+      .filter(s => (s.end_time || '') >= wk0iso)
+      .map(s => ({ sid: s.session_id || '', cost: s.total_cost || 0, models: s.model ? [mshort(s.model)] : [] }))
       .sort((x, y) => y.cost - x.cost).slice(0, 6));
     let tokExp = 0; // oauth expiry only — used to explain a "?" honestly; token itself never read
     try { tokExp = (JSON.parse(readFileSync(a.dir + '/.credentials.json', 'utf8')).claudeAiOauth || {}).expiresAt || 0; } catch { /* no creds file */ }
     accts[a.id] = { id: a.id, label: a.label, qkey: a.qkey, tokExp,
-      cc: !!(dj || mj), // ccusage answered at all?
-      today: (d0 && d0.totalCost) || 0,
-      week: (dj && dj.totals && dj.totals.totalCost) || 0,
-      month: (mj && mj.monthly && mj.monthly[0] && mj.monthly[0].totalCost) || 0,
+      cc: !!(dj || mj), // ccstat answered at all?
+      today: (d0 && d0.total_cost) || 0,
+      week: (dj && dj.totals && dj.totals.total_cost) || 0,
+      month: (mj && mj.monthly && mj.monthly[0] && mj.monthly[0].total_cost) || 0,
       models,
-      days: rows.map(r => ({ d: r.period || '', cost: r.totalCost || 0, models: (r.modelsUsed || []).map(mshort) })).reverse(),
+      days: rows.map(r => ({ d: r.date || '', cost: r.total_cost || 0, models: (r.models_used || []).map(mshort) })).reverse(),
       sess,
-      block: blk ? { cost: blk.costUSD || 0, rate: (blk.burnRate && blk.burnRate.costPerHour) || 0 } : null };
+      // burn rate = block cost over the hours since the block opened (ccstat gives no rate; at least a minute, so a fresh block isn't ∞)
+      block: blk ? { cost: blk.total_cost || 0,
+        rate: (blk.total_cost || 0) / Math.max((Date.now() - Date.parse(blk.start_time)) / 3600e3, 1 / 60) || 0 } : null };
   }
   return { quota, thr, accts };
 }

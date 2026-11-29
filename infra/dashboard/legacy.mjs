@@ -273,7 +273,7 @@ function sysPanel(fhref, open, rec, flat, extra) {
       const q = u.quota[a.qkey] || u.quota[a.label] || {};
       const qrow = (lbl, v) => `<div class="qrow"><span>${lbl}</span>${meter(v == null ? 0 : v, u.thr)}<b>${v == null ? '?' : v + '%'}</b></div>`;
       let spend, breakdown = '';
-      if (!a.cc) spend = `<div class="mlist muted">ccusage not installed — sudo npm i -g ccusage</div>`;
+      if (!a.cc) spend = `<div class="mlist muted">ccstat not installed (cargo install --git https://github.com/hydai/ccstat)</div>`;
       else {
         spend = `<div class="qrow"><span>today</span><b>${money(a.today)}</b><span class="muted">· week ${money(a.week)} · month ${money(a.month)}</span></div>
 ${a.block ? `<div class="qrow"><span>5h block</span><b>${money(a.block.cost)}</b><span class="muted">· ${money(a.block.rate)}/h burn</span></div>` : ''}

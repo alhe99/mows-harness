@@ -38,7 +38,7 @@ claude/mcp.template.json
 claude/rules/context7.md
 claude/scripts/discord-send.sh
 claude/scripts/discord-via-agy.sh
-claude/scripts/statusline.py
+claude/scripts/statusline.sh
 claude/settings.template.json
 claude/skills/build-with-agent-team/SKILL.md
 claude/skills/context7-mcp/SKILL.md

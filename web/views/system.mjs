@@ -46,7 +46,7 @@ function Account({ a, u, now }) {
     h('div', { class: 'stat' }, h('span', { class: 'sl' }, a.label + ' · limits'), qrow('5h', q.h5), qrow('week', q.wk),
       mlist('muted', a.tokExp && a.tokExp < now && q.h5 == null ? `oauth token expired ${relS(a.tokExp, now)} ago — open any ${a.label} session and it refreshes` : `threshold ${u.thr}%`)),
     h('div', { class: 'stat' }, h('span', { class: 'sl' }, a.label + ' · spend'),
-      !a.cc ? mlist('muted', 'ccusage not installed — sudo npm i -g ccusage') : h(Fragment, null,
+      !a.cc ? mlist('muted', 'ccstat not installed (cargo install --git https://github.com/hydai/ccstat)') : h(Fragment, null,
         h('div', { class: 'qrow' }, h('span', null, 'today'), h('b', null, money(a.today)), h('span', { class: 'muted' }, `· week ${money(a.week)} · month ${money(a.month)}`)),
         a.block ? h('div', { class: 'qrow' }, h('span', null, '5h block'), h('b', null, money(a.block.cost)), h('span', { class: 'muted' }, `· ${money(a.block.rate)}/h burn`)) : null,
         mlist(a.models.length ? '' : 'muted', a.models.length ? a.models.map(m => `${m.name.replace(/^claude-/, '')} ${money(m.cost)}`).join(' · ') : 'no usage today'),

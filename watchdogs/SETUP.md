@@ -66,11 +66,6 @@ config files don't expand it either. Render it to an absolute path before instal
   are logged to `~/.local/state/patch-health.log` and the script exits 0 without notifying.
   The script reads only world-readable files and runs `dpkg --audit` unprivileged — no sudo
   required.
-- **ccusage / npx**: if `claude/settings.template.json`'s statusline
-  (`npx -y ccusage@latest statusline`) is in use, its first invocation on a given machine
-  fetches the package from the npm registry, which needs network access. Not a watchdog
-  dependency, but a common gotcha on a freshly provisioned or offline box — the statusline
-  looks broken until that one `npx` fetch succeeds.
 
 ## What each script does
 

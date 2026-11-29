@@ -63,7 +63,7 @@ export function claudeScreen(rows, typed = rows) {
   return { box, mode, model, use, choice: 0, picker: null, edge };
 }
 
-// the figures of our status line (claude/scripts/statusline.py: `$3.00 session`, `5h 19% · wk 71%`, `🧠 50k (25%)`) and Claude's
+// the figures of our status line (claude/scripts/statusline.sh: `$3.00 session`, `5h 19% · wk 71%`, `🧠 50k (25%)`) and Claude's
 // own count of background agents on its mode line (`· ← 1 agent`); a row that wraps in a narrow pane is read joined. null when none is there.
 // Not `· 1 shell`: a background shell is no agent, and ← (the chip) opens the agents view, where it is not (the phone, 2026-11-01)
 const CTX = /(\d+)k \((\d+)%\)/, AGENTS = /\b(\d+) (?:background )?(?:agents?|tasks?)\b/;
