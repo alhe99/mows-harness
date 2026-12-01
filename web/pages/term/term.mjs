@@ -115,7 +115,7 @@ const session = args[0] === 'attach' && args[1] ? { name: args[1], label: args[1
 // Claude's trusted while it stays up (composer.mjs claude)
 const wf = flows((j, t0) => comp?.claude(!!j.claude, t0));
 const sheet = menu({ clip, att, fonts, theme, detach: () => detach(term), restart, title: () => session, top: wf.box, shut: wf.home });
-const bar = el('div', { id: 'cckb' }, ...baseKeys(term, { typing: () => !!comp?.typing(), type: t => comp?.insert(t), menu: () => sheet?.open() }));
+const bar = el('div', { id: 'cckb' }, ...baseKeys(term, { typing: () => !!comp?.typing(), type: t => comp?.insert(t), menu: () => sheet?.open(), attach: comp ? null : att.pick }));
 document.body.append(el('div', { id: 'ccdock' }, comp?.el, bar));
 fit(true); // now, not from the observer a frame later: the socket may open first, and the size it sends is the pty's (one redraw, not two)
 if (coarse()) wrap.append(modChip());
