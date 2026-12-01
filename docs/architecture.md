@@ -160,7 +160,7 @@ matching yet:
 |---|---|---|---|
 | `claude-health` | Is `claude-remote@<profile>` active? Any established backend connection? | `*/5 * * * *` | Sustained-WEDGED ≥8min → `reset-claude-env <profile>` + unit restart, rate-limited to once per 2h (disable per-profile via `~/.local/state/claude-health.norecover`) |
 | `claude-mem-health` | claude-mem's shared memory worker on `:37777`; each profile's `installed_plugins.json` scope; transcripts with real user turns that never produced an `sdk_sessions` row | `*/10 * * * *` | Self-heals plugin scope back to `user`; flags worker/transcript anomalies (does **not** start the worker itself — claude-mem's own plugin hooks own that) |
-| `reap-idle-claude` | Detached tmux sessions (matching `cc-*`, `ccw-*`, `web-*`, `agy-*`) | `17 * * * *` | Kills sessions idle beyond `$IDLE` seconds (24h default) — spares any pane showing a usage-limit banner, since the shield revives it once the reset passes |
+| `reap-idle-claude` | Detached tmux sessions (matching `cc-*`, `ccw-*`, `web-*`, `agy-*`) | `17 * * * *` | Kills sessions idle beyond `$IDLE` seconds (72h default) — spares any pane showing a usage-limit banner, since the shield revives it once the reset passes |
 | `reap-mcp-orphans` | MCP server processes reparented to init (`ppid==1`, age > 5 min) | `*/15 * * * *` | Kills the orphan — excludes tmux/claude/remote-control processes so a daemonized tmux server hosting a live session is never mistaken for one |
 | `patch-health` | Stalled OS security updates (`dpkg --audit`, apt update stamp >3d old or missing, reboot pending >7d) | `23 4 * * *` | Logs findings to `~/.local/state/patch-health.log`; optionally notifies via `agy-notify` (rate-limited to 1/day) |
 | `claude-limit-shield.sh` | tmux panes stalled on a usage-limit banner past its own parsed reset time | `*/5 * * * *` | Types a continue-nudge into the pane; `claude-limit-shield.sh selftest` runs an end-to-end check in a disposable session any time |
@@ -428,10 +428,10 @@ are harmless: every asset URL is content-hashed and only names listed in `dist/m
 third is the one that would otherwise go unnoticed for months.
 
 ```sh
-curl -s -o /dev/null -w '/ %{http_code}\n' http://127.0.0.1:3005/            # expect 200
+curl -s -o /dev/null -w '/ %{http_code}\n' --unix-socket /run/claude-dash/dash.sock http://x/            # expect 200
 # the module the shell actually asks for, taken from its src=
-M=$(curl -s http://127.0.0.1:3005/ | grep -o 'src="/assets/[^"]*"' | cut -d'"' -f2)
-curl -s -o /dev/null -w "$M %{http_code}\n" "http://127.0.0.1:3005$M"        # expect 200, not 404
+M=$(curl -s --unix-socket /run/claude-dash/dash.sock http://x/ | grep -o 'src="/assets/[^"]*"' | cut -d'"' -f2)
+curl -s -o /dev/null -w "$M %{http_code}\n" --unix-socket /run/claude-dash/dash.sock "http://x$M"        # expect 200, not 404
 grep -c -- --stream ~/.local/bin/mows-agent                                 # expect > 0
 ```
 

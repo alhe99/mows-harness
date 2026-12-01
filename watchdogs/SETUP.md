@@ -66,11 +66,6 @@ config files don't expand it either. Render it to an absolute path before instal
   are logged to `~/.local/state/patch-health.log` and the script exits 0 without notifying.
   The script reads only world-readable files and runs `dpkg --audit` unprivileged — no sudo
   required.
-- **ccusage / npx**: if `claude/settings.template.json`'s statusline
-  (`npx -y ccusage@latest statusline`) is in use, its first invocation on a given machine
-  fetches the package from the npm registry, which needs network access. Not a watchdog
-  dependency, but a common gotcha on a freshly provisioned or offline box — the statusline
-  looks broken until that one `npx` fetch succeeds.
 
 ## What each script does
 
@@ -78,7 +73,7 @@ config files don't expand it either. Render it to an absolute path before instal
 |---|---|---|
 | `claude-health` | `*/5 * * * *` | Per profile: is `claude-remote@<profile>` active? Any established backend connection? Sustained-WEDGED >=8min triggers `reset-claude-env` + a unit restart (rate-limited to once per 2h; disable entirely by touching `~/.local/state/claude-health.norecover`). |
 | `claude-mem-health` | `*/10 * * * *` | Per profile: self-heals `installed_plugins.json` scope back to `user`; checks the shared memory worker on `:37777`; flags any transcript with real user turns that never produced a `sdk_sessions` row. |
-| `reap-idle-claude` | `17 * * * *` | Kills detached tmux sessions (matching `cc-*`, `ccw-*`, `web-*`, `agy-*`) idle beyond `$IDLE` seconds (24h default) — spares any pane showing a usage-limit banner, since the shield will revive it once the reset passes. |
+| `reap-idle-claude` | `17 * * * *` | Kills detached tmux sessions (matching `cc-*`, `ccw-*`, `web-*`, `agy-*`) idle beyond `$IDLE` seconds (72h default) — spares any pane showing a usage-limit banner, since the shield will revive it once the reset passes. |
 | `reap-mcp-orphans` | `*/15 * * * *` | Kills MCP server processes reparented to init (ppid==1, age>5min) — excludes tmux/claude/remote-control processes so a daemonized tmux server hosting a live session is never mistaken for an orphan. |
 | `patch-health` | `23 4 * * *` | Detects stalled OS security updates: non-empty `dpkg --audit`, apt update stamp >3d old or missing, or reboot pending >7d. Logs findings to `patch-health.log`; optionally notifies via `agy-notify` (rate-limited to 1/day). |
 | `claude-limit-shield.sh` | `*/5 * * * *` | Scans tmux panes for a stalled usage-limit banner past its parsed reset time and types a continue-nudge. Run `claude-limit-shield.sh selftest` any time to verify end-to-end behavior in a disposable throwaway session. |

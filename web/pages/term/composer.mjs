@@ -9,7 +9,7 @@
 // submits it with whatever is typed; with an empty field, send submits the draft alone. The mode line comes back as the mode chip (tap =
 // shift+tab). A picker (/model), a question, a permission dialog come up as a sheet (pick.mjs); one the sheet cannot read (taller than the
 // screen): nothing is hidden, a bare digit picks. A `!` first is a shell command for Claude's shell mode, typed as in a terminal (no
-// autocorrect, no capitals). A shell or a full-screen program: no field, the terminal is the one input. ?comp=off turns the composer off.
+// autocorrect, no capitals). A shell or a full-screen program: no field, the terminal is the one input. Off unless ?comp=on (2026-12-01).
 // The layout must not depend on the screen from one frame to the next: showing the field resizes the terminal, Claude and tmux redraw, and
 // mid-redraw the box is briefly gone (the phone, 2026-10-23: the field flashed on and off). So the field appears at once and goes only after
 // Claude has been off the screen for LINGER ms, and the shift and the chips are kept through the same window.
@@ -17,7 +17,7 @@
 // (SETTLE ms): each change is one pty resize. (The first version shifted the terminal down instead: no resizes, but the hidden rows came
 // back as a blank band at the top, and with the keyboard up on a small phone that band was most of the screen. 2026-10-23)
 import { claudeScreen } from './claudebox.mjs';
-import { coarse, el, icon, off, say } from './dom.mjs';
+import { coarse, el, icon, param, say } from './dom.mjs';
 import { mods } from './bar.mjs';
 
 const SEND = '<path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>';
@@ -29,8 +29,8 @@ const WORK = /^\s*[^\s\w]\s+\p{Lu}[\p{L}-]*…/u, STOP = /⎿\s+Interrupted\b/;
  *  @param {() => void} pick opens the file picker (attach.mjs)
  *  @param {(e: KeyboardEvent) => boolean} chord a /grid chord typed in the field goes up to the grid, as from the terminal (gridkeys.mjs) */
 export function composer(/** @type {import('@xterm/xterm').Terminal} */ term, /** @type {HTMLElement} */ tc, fit = () => {}, uploads = [], pick = () => {}, chord = (_e) => false) {
-  // a desktop too since 2026-10-30 (design A of the session-footer proposals): the same field, chips and dialogs; ?comp=off gives the bare terminal
-  if (off('comp')) return null;
+  // ponytail: opt-in since 2026-12-01: the owner prefers Claude Code's own input box after weeks with this one. ?comp=on brings the field back
+  if (param('comp') !== 'on') return null;
   const ta = /** @type {HTMLTextAreaElement} */ (el('textarea', { id: 'ccmsg', rows: 1, placeholder: 'Message Claude…', enterKeyHint: coarse() ? 'enter' : 'send', 'aria-label': 'message to this session' }));
   for (const [k, v] of [['autocomplete', 'on'], ['autocorrect', 'on'], ['autocapitalize', 'sentences'], ['spellcheck', 'true']]) ta.setAttribute(k, v);
   const mode = el('button', { type: 'button', id: 'ccmode', hidden: true, 'aria-label': 'permission mode, tap to cycle' });

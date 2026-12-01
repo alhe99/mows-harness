@@ -9,10 +9,11 @@ import { el, icon, key, store } from './dom.mjs';
 
 const DOTS = '<circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/>';
 
+const PLUS = '<path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>';
 const CHEV = '<path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>';
 // the second row first in the DOM: the grid draws it above the main row
 const MORE = { '^C': '^c', Alt: 'alt', LT: '←', RT: '→', PgUp: 'pg↑', PgDn: 'pg↓', NL: '⇧⏎', Slash: '/' };
-const MAIN = { Menu: '', Esc: 'esc', 'S-Tab': '⇧tab', Tab: 'tab', Ctrl: 'ctrl', UP: '↑', DN: '↓', More: '' };
+const MAIN = { Menu: '', Att: '', Esc: 'esc', 'S-Tab': '⇧tab', Tab: 'tab', Ctrl: 'ctrl', UP: '↑', DN: '↓', More: '' };
 const ARROW = { UP: 'A', DN: 'B', RT: 'C', LT: 'D' };
 const SEQ = { Esc: '\x1b', Tab: '\t', 'S-Tab': '\x1b[Z', '^C': '\x03' };
 
@@ -44,9 +45,9 @@ export function latch(d) {
 
 /** the keys of #cckb, the second row first. `typing()`: the composer holds the focus (a key must not take it away); `type(s)`: puts text in it;
  *  `menu()`: opens the menu sheet */
-/** @param {import('@xterm/xterm').Terminal} term @param {{ typing?: () => boolean, type?: (s: string) => any, menu?: () => void }} [o] */
+/** @param {import('@xterm/xterm').Terminal} term @param {{ typing?: () => boolean, type?: (s: string) => any, menu?: () => void, attach?: (() => void) | null }} [o] */
 export function baseKeys(term, o = {}) {
-  const typing = o.typing || (() => false), type = o.type || (() => {}), menu = o.menu || (() => {});
+  const typing = o.typing || (() => false), type = o.type || (() => {}), menu = o.menu || (() => {}), pick = o.attach;
   const raw = term.input.bind(term);
   term.input = (d, u) => raw(latch(d), u); // the phone keyboard (ime.mjs) and every key below go through the latches
   const act = {
@@ -54,6 +55,14 @@ export function baseKeys(term, o = {}) {
   };
   let last = { k: '', t: 0 };
   const make = (k, label, row) => {
+    // + attaches when there is no composer to carry its own + (2026-12-01): a plain click, the file picker needs a full user activation
+    if (k === 'Att') {
+      if (!pick) return null;
+      const a = el('button', { type: 'button', 'aria-label': 'attach a photo or file' }, icon(PLUS));
+      a.dataset.k = k;
+      a.addEventListener('click', () => pick());
+      return a;
+    }
     if (k === 'Menu') {
       // a plain click, not the keys' pointerdown: the keyboard must drop (the sheet sits at the bottom, under it), and a sheet opened on
       // pointerdown would take this tap's click on its backdrop and close again
@@ -85,7 +94,7 @@ export function baseKeys(term, o = {}) {
     if (k === 'Ctrl' || k === 'Alt') onMods(() => { b.dataset.mod = mods[k]; });
     return b;
   };
-  return [...Object.entries(MORE).map(([k, l]) => make(k, l, true)), ...Object.entries(MAIN).map(([k, l]) => make(k, l, false))];
+  return [...Object.entries(MORE).map(([k, l]) => make(k, l, true)), ...Object.entries(MAIN).map(([k, l]) => make(k, l, false))].filter(Boolean);
 }
 
 /** tmux's detach: the prefix (C-q, os/tmux.conf), then `d` 100 ms later, because tmux treats a burst as a paste and skips its bindings */
