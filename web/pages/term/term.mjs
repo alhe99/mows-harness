@@ -2,7 +2,7 @@
 // features as modules of their own, themed from themes.json (theme.mjs). On a phone the page is a column: the terminal, then the dock (the
 // composer, composer.mjs, over the key bar, bar.mjs); the menu sheet (menu.mjs), behind the bar's ⋯, holds the rest. window.term stays exposed: mobile-journey.mjs reads
 // term._core._renderService.dimensions.css.cell.width. Assets come from /assets/, never /term/ (Caddy sends every /term* path to ttyd).
-// Kill switches, as URL params: ?ime=off ?clip=off ?comp=off ?paint=off ?theme=off ?links=off.
+// Kill switches, as URL params: ?ime=off ?clip=off ?comp=on (opt-in) ?paint=off ?theme=off ?links=off.
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { Unicode11Addon } from '@xterm/addon-unicode11';

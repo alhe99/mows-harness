@@ -93,7 +93,7 @@
       "bytes": 1969
     },
     "metafile.json": {
-      "sha256": "acd2f5746169cb133eb796ae73680d6d522c533ac948d53f86e62d22eca32ee1",
+      "sha256": "662a121138438c86a11fb5ea9cf3a7bb54b8511d04e36ae81464cba3dfe4371e",
       "bytes": 35432
     },
     "pick.IJIXFL5S.mjs": {
@@ -128,12 +128,12 @@
       "sha256": "225f1625c74df6f64b3deab961958d2e1c9b488627a171f0e2ed8bcd1e9e02f2",
       "bytes": 35201
     },
-    "term.ES46V3BL.mjs": {
-      "sha256": "9e3e024da48d03de47f96b2fa203d04dac588ccfd42cd3c8bbcee200b7f67f92",
-      "bytes": 435054
+    "term.CJWDUSNQ.mjs": {
+      "sha256": "8aeeebb727d39f996bfe3321bc65c03bd50ec94407ddf73b164ca6b4feb98207",
+      "bytes": 435061
     },
     "term.html": {
-      "sha256": "f0524d2033341425ad20416bf23b7a0bd64b2968e15609b915a170531cc24b6e",
+      "sha256": "08ef1e7ce90ee24c359a03868c7464851188814173c9e7a932a1a164ba537ed3",
       "bytes": 1896
     },
     "tokens.BPVAFASU.css": {
