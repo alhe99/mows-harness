@@ -41,6 +41,15 @@ claude/scripts/discord-via-agy.sh
 claude/scripts/statusline.sh
 claude/settings.template.json
 claude/skills/build-with-agent-team/SKILL.md
+claude/skills/codex-review-loop/SKILL.md
+claude/skills/codex-review-loop/references/prompts.md
+claude/skills/codex-review-loop/scripts/first.schema.json
+claude/skills/codex-review-loop/scripts/lanes.env.example
+claude/skills/codex-review-loop/scripts/lanes.sh
+claude/skills/codex-review-loop/scripts/next.schema.json
+claude/skills/codex-review-loop/scripts/proxy.mjs
+claude/skills/codex-review-loop/scripts/replay.py
+claude/skills/codex-review-loop/scripts/show.py
 claude/skills/context7-mcp/SKILL.md
 claude/skills/discord/SKILL.md
 claude/skills/graphify/.graphify_version

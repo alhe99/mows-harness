@@ -32,7 +32,7 @@ you leave running, `--all` for the full web cockpit.
 
 **Six layers, install any subset:**
 
-- **claude** — `CLAUDE.md`, 9 commands, 12 skills, an agent, settings + MCP templates
+- **claude** — `CLAUDE.md`, 9 commands, 13 skills, an agent, settings + MCP templates
 - **watchdogs** — 7 cron jobs that restart a wedged agent, reap idle sessions and orphaned
   MCP processes, monitor OS patch health, and auto-continue past usage-limit stalls
 - **infra** — Caddy + Google OAuth, the **mows control** dashboard (Sessions / History /
@@ -187,7 +187,7 @@ running anything.
 
 | Layer | Flag | What lands where | Reversible? |
 |---|---|---|---|
-| **claude** | `--claude` | `CLAUDE.md`, rules, 9 commands, 12 skills, 1 agent, `settings.json`, `mcp-interactive.json` → `~/.claude/` | Yes — prior files backed up to `~/.claude.bak-<ts>/` |
+| **claude** | `--claude` | `CLAUDE.md`, rules, 9 commands, 13 skills, 1 agent, `settings.json`, `mcp-interactive.json` → `~/.claude/` | Yes — prior files backed up to `~/.claude.bak-<ts>/` |
 | **watchdogs** | `--watchdogs` | 7 scripts → `~/.local/bin/` (+ `~/bin/` for the limit shield). Cron block is **printed, never installed** | Yes |
 | **infra** | `--infra` | Renders VPS templates into `./rendered/` **only**. Installs nothing, enables nothing, starts nothing | Yes — nothing leaves the repo dir |
 | **fleet** | `--fleet` | `cc`, `ccname`, `ccswap`, `ccwt`, `claude-rc`, `claude-status`, `reset-claude-env` → `~/.local/bin/` | Yes |

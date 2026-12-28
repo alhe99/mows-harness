@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# Sealed containers in which Codex reviews throwaway copies of a repository.
+#
+#   bash lanes.sh <command>          settings come from ./lanes.env, or the file named by LANES_ENV
+#
+#   limits                 Codex usage: percent and reset time of the 5-hour and the weekly window
+#   up [lane...]           build the image, start the proxy and a container per lane (default: all in LANES);
+#                          again with a new name to add a lane, or after down to go on where it stopped
+#   check                  prove the lanes are sealed and that GATE is green on the unchanged code
+#   start <lane> <tag> <prompt-file>
+#                          first run of a lane, or its next round; resets its copy, blocks until done
+#   show <lane> <tag>      the answer as Markdown (or why there is none)
+#   status                 last verdict and commit of every lane, and whether all agree on the synced commit
+#   sync <ref>             put every lane on a new commit of the repository
+#   box <name> <dir>       a container without Codex for a directory of yours: run reviewers' patches there
+#   sh <name> <command>    run a command in a lane or box
+#   down                   remove containers, network and the copies of the Codex sign-in; keep reports
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PATH=$PATH:$HOME/.local/bin
+ENV_FILE=${LANES_ENV:-lanes.env}
+die() { echo "lanes: $*" >&2; exit 1; }
+
+[ "${1:-help}" = help ] && { awk 'NR > 3 { if (!/^#/) exit; print substr($0, 3) }' "${BASH_SOURCE[0]}"; exit 0; }
+
+# shellcheck source=/dev/null
+if [ -f "$ENV_FILE" ]; then . "$ENV_FILE"; elif [ "$1" != limits ]; then die "no $ENV_FILE (copy lanes.env.example)"; fi
+RUN=${RUN:-review} MODEL=${MODEL:-gpt-6.3-astra} EFFORT=${EFFORT:-medium}
+MEMORY=${MEMORY:-4g} CPUS=${CPUS:-2} STOP_AT=${STOP_AT:-75} LANES=${LANES:-} LANE_ARGS=${LANE_ARGS:-}
+PRE=lane-$RUN NET=lane-$RUN
+if [ "$1" != limits ]; then : "${REPO:?}" "${DIR:?}" "${BASE:?}" "${LANES:?}" "${DOCKERFILE:?}"; fi
+
+# The Linux binary behind the `codex` command, so that the image needs no Codex of its own.
+codex_binary() {
+  local want found
+  want=$(codex --version) || die "codex is not installed or not on PATH"
+  while read -r found; do
+    [ "$(head -c4 "$found" | tail -c3)" = ELF ] || continue
+    [ "$("$found" --version 2>/dev/null)" = "$want" ] || continue
+    readlink -f "$found"; return
+  done < <(find -L "$(dirname "$(dirname "$(readlink -f "$(command -v codex)")")")" ~/.codex/packages \
+    -type f -path '*/bin/codex' -perm -u+x 2>/dev/null)
+  die "no Linux binary for '$want' found; set CODEX_BIN"
+}
+
+lane() { case " $LANES " in *" $1 "*) ;; *) die "no lane '$1' in LANES ($LANES)" ;; esac; }
+
+# A reviewer can change .git/config and hooks in its copy, so once it has run, git runs only in its container.
+in_lane() { docker start "$PRE-$1" >/dev/null; docker exec "$PRE-$1" sh -ec "$2"; }
+
+limits() {
+  python3 -I - <<'PY'
+import datetime, json, select, subprocess, time
+p = subprocess.Popen(['codex', 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     stderr=subprocess.DEVNULL, text=True)
+def say(o): p.stdin.write(json.dumps(o) + '\n'); p.stdin.flush()
+say({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'lanes', 'version': '1'}}})
+say({'method': 'initialized'}); say({'id': 2, 'method': 'account/rateLimits/read'})
+end, answer = time.time() + 20, None
+while time.time() < end and answer is None:
+    if select.select([p.stdout], [], [], 1)[0]:
+        line = p.stdout.readline()
+        if not line: break
+        m = json.loads(line)
+        if m.get('id') == 2: answer = m
+p.kill()
+if not answer or 'result' not in answer: raise SystemExit('unknown: Codex did not answer')
+limits = answer['result']['rateLimits']
+for name in ('primary', 'secondary'):
+    w = limits.get(name)
+    if not w: continue
+    hours = (w.get('windowDurationMins') or 0) / 60
+    reset = datetime.datetime.fromtimestamp(w['resetsAt']).astimezone().strftime('%a %d %b %H:%M %Z')
+    print(f"{name} {w['usedPercent']}% of the {hours:g}-hour window, resets {reset}")
+PY
+}
+
+# The commits under review and nothing else of the repository; lanes see it read-only.
+mirror() {
+  [ -d "$DIR/mirror" ] || git init -q --bare "$DIR/mirror"
+  local ref; ref=$(git -C "$REPO" rev-parse --verify "$1^{commit}")
+  git -C "$DIR/mirror" fetch -q --force "$REPO" "$ref:refs/heads/review"
+  git -C "$DIR/mirror" symbolic-ref HEAD refs/heads/review
+  echo "$ref" >"$DIR/commit"
+}
+
+base() {
+  mkdir -p "$DIR"; [ -s "$DIR/commit" ] || mirror "$BASE"
+  # From stdin, so that no directory is sent along: DIR holds copies of the sign-in.
+  docker build -q -t "$PRE" - <"$DOCKERFILE" >/dev/null
+  # --internal: no way out except through the proxy, which only knows the hosts in ALLOW.
+  docker network create --internal --label "lanes=$RUN" "$NET" >/dev/null
+  docker run -d --name "$PRE-proxy" --label "lanes=$RUN" --user 1000 --memory 128m --cap-drop ALL \
+    -v "$HERE/proxy.mjs:/proxy.mjs:ro" -e "ALLOW=${ALLOW:-openai.com chatgpt.com}" \
+    node:24-alpine node /proxy.mjs >/dev/null
+  docker network connect --alias proxy "$NET" "$PRE-proxy"
+}
+
+# contain <name> <dir> [docker run options]
+contain() {
+  local name=$1 dir=$2; shift 2
+  # PREPARE runs here, on this machine: dependencies a sealed container cannot download, a database.
+  if [ -n "${PREPARE:-}" ]; then (cd "$dir" && LANE=$name NET=$NET RUN=$RUN REPO=$REPO bash -ec "$PREPARE"); fi
+  local no_proxy="localhost,127.0.0.1${NO_PROXY_HOSTS:+,$NO_PROXY_HOSTS}"
+  # shellcheck disable=SC2086
+  docker run -d --name "$PRE-$name" --label "lanes=$RUN" --network "$NET" --init \
+    --user "$(id -u):$(id -g)" --memory "$MEMORY" --cpus "$CPUS" --pids-limit 1500 \
+    --cap-drop ALL --security-opt no-new-privileges -e HOME=/tmp -v "$dir:/work" -w /work "$@" \
+    -e "NO_PROXY=${no_proxy//\{lane\}/$name}" ${LANE_ARGS//\{lane\}/$name} "$PRE" sleep infinity >/dev/null
+}
+
+up() {
+  case "$(realpath -m "$DIR")/" in "$(realpath "$REPO")"/*) die "DIR must be outside REPO" ;; esac
+  [ -f ~/.codex/auth.json ] || die "Codex is not signed in on this machine"
+  local bin root l d
+  bin=${CODEX_BIN:-$(codex_binary)}; root=$(dirname "$(dirname "$bin")")
+  docker container inspect "$PRE-proxy" >/dev/null 2>&1 || base
+  # shellcheck disable=SC2048
+  for l in ${*:-$LANES}; do
+    lane "$l"; d=$DIR/$l
+    # After a down, a lane goes on with its copy, its thread and its reports.
+    if [ ! -d "$d/work" ]; then
+      mkdir -p "$d/io/repro" "$d/home"; chmod 700 "$d/home"
+      git clone -q --no-hardlinks "$DIR/mirror" "$d/work"
+      git -C "$d/work" remote remove origin
+      git -C "$d/work" checkout -q --detach
+      git -C "$d/work" config user.name reviewer; git -C "$d/work" config user.email reviewer@localhost
+    fi
+    install -m 600 ~/.codex/auth.json "$d/home/auth.json" # preflight-allow: under DIR, not a home path
+    cp "$HERE/first.schema.json" "$HERE/next.schema.json" "$d/io/"
+    contain "$l" "$d/work" -v "$d/home:/codex-home" -v "$d/io:/io" -v "$DIR/mirror:/mirror:ro" \
+      -v "$root:/codex:ro" -e "CODEX=/codex/${bin#"$root"/}" -e CODEX_HOME=/codex-home \
+      -e HTTPS_PROXY=http://proxy:3128 -e HTTP_PROXY=http://proxy:3128
+    echo "$l up at $(cut -c1-12 "$DIR/commit")"
+  done
+}
+
+box() {
+  [ -d "${2:-}" ] || die "usage: box <name> <dir>"
+  case " $LANES proxy " in *" $1 "*) die "'$1' is taken" ;; esac
+  docker container inspect "$PRE-proxy" >/dev/null 2>&1 || die "run up first"
+  contain "$1" "$(realpath "$2")"
+  echo "$PRE-$1: edit and use git in $2 on this machine, run code with: sh $1 '<command>'"
+}
+
+check() {
+  local l=${LANES%% *} u
+  # shellcheck disable=SC2016
+  in_lane "$l" '"$CODEX" --version; command -v curl git >/dev/null' || die "the image needs curl and git"
+  in_lane "$l" 'curl -sS -m 10 -o /dev/null https://chatgpt.com/' || die "the model cannot be reached"
+  for u in https://github.com https://example.com "--noproxy * http://1.1.1.1"; do # preflight-allow: public address, must not answer
+    ! in_lane "$l" "set -f; curl -sS -m 5 -o /dev/null $u" 2>/dev/null || die "NOT sealed: $u answers"
+  done
+  echo "sealed: only the model can be reached"
+  [ -z "${GATE:-}" ] || { in_lane "$l" "$GATE" || die "GATE is red on the unchanged code"; echo "GATE is green"; }
+}
+
+start() {
+  lane "$1"; [ -f "${3:-}" ] || die "usage: start <lane> <tag> <prompt-file>"
+  local io=$DIR/$1/io thread=$DIR/$1/thread used args=() kind=first
+  [ ! -e "$io/$2.jsonl" ] || die "tag '$2' is taken in lane '$1'"
+  mkdir "$DIR/$1/running" 2>/dev/null || die "lane '$1' is running (if it is not: rmdir $DIR/$1/running)"
+  # shellcheck disable=SC2064
+  trap "rmdir '$DIR/$1/running'" EXIT
+  used=$(limits | sed -n 's/^primary \([0-9]*\).*/\1/p')
+  if [ "${used:-0}" -ge "$STOP_AT" ] && [ -z "${FORCE:-}" ]; then
+    limits >&2; die "at $used% a run may stop half way; wait for the reset, or FORCE=1"
+  fi
+  # What an interrupted run left behind must not be reviewed as if it were the code.
+  in_lane "$1" "git fetch -q /mirror review && git checkout -q -f --detach FETCH_HEAD && git clean -fdq"
+  cp "$DIR/commit" "$io/$2.commit"; cp "$3" "$io/$2.prompt.md"
+  [ ! -s "$thread" ] || args=(resume "$(cat "$thread")")
+  # The first answer lists findings; every later one also answers for the earlier ones.
+  [ -z "$(find "$io" -name '*.out.json' -size +0)" ] || kind=next
+  # Codex's own sandbox is off because the container is the sandbox. Never do this outside one.
+  # shellcheck disable=SC2016
+  docker exec -i "$PRE-$1" sh -c '"$CODEX" exec "$@"' codex "${args[@]}" \
+    --output-schema "/io/$kind.schema.json" --json --ignore-user-config -m "$MODEL" --effort "$EFFORT" \
+    --dangerously-bypass-approvals-and-sandbox -o "/io/$2.out.json" - \
+    <"$io/$2.prompt.md" >"$io/$2.jsonl" 2>&1 || true
+  [ -s "$thread" ] || sed -n 's/.*"thread.started","thread_id":"\([^"]*\)".*/\1/p' "$io/$2.jsonl" | head -1 >"$thread"
+  # A refused first run leaves nothing worth resuming.
+  if [ $kind = first ] && [ ! -s "$io/$2.out.json" ] && grep -q 'flagged for' "$io/$2.jsonl"; then rm -f "$thread"; fi
+  docker stop -t 2 "$PRE-$1" >/dev/null
+  show "$1" "$2"
+}
+
+show() { lane "$1"; python3 -I "$HERE/show.py" "$DIR/$1/io" "$2"; }
+
+# shellcheck disable=SC2086
+status() { python3 -I "$HERE/show.py" "$DIR" status $LANES; }
+
+sync() {
+  local l
+  for l in $LANES; do [ ! -e "$DIR/$l/running" ] || die "lane '$l' is still reading the last commit"; done
+  mirror "$1"
+  for l in $LANES; do
+    [ -d "$DIR/$l" ] || continue
+    in_lane "$l" "git fetch -q /mirror review && git checkout -q -f --detach FETCH_HEAD && git clean -fdq"
+    echo "$l at $(cut -c1-12 "$DIR/commit")"
+  done
+}
+
+down() {
+  local ids
+  ids=$(docker ps -aq --filter "label=lanes=$RUN")
+  # shellcheck disable=SC2086
+  [ -z "$ids" ] || docker rm -f $ids >/dev/null
+  docker network rm "$NET" >/dev/null 2>&1 || true
+  rm -f "$DIR"/*/home/auth.json # preflight-allow: under DIR, not a home path
+  echo "removed; reports are still in $DIR/<lane>/io, and the image $PRE is left"
+}
+
+cmd=$1; shift
+case $cmd in
+  limits | up | box | check | start | show | status | sync | down) "$cmd" "$@" ;;
+  sh) l=$1; shift; in_lane "$l" "$*" ;;
+  *) die "unknown command '$cmd'; try help" ;;
+esac
