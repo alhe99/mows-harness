@@ -1,0 +1,123 @@
+{
+ "type": "object",
+ "additionalProperties": false,
+ "properties": {
+  "verdict": {
+   "type": "string",
+   "enum": [
+    "ship",
+    "needs-attention"
+   ]
+  },
+  "summary": {
+   "type": "string"
+  },
+  "findings": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "severity": {
+      "type": "string",
+      "enum": [
+       "critical",
+       "high",
+       "medium",
+       "low"
+      ]
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "security",
+       "correctness",
+       "data-loss",
+       "concurrency",
+       "weak-test",
+       "flaky-test",
+       "ci-gate",
+       "contract",
+       "other"
+      ]
+     },
+     "file": {
+      "type": "string"
+     },
+     "line_start": {
+      "type": "integer"
+     },
+     "line_end": {
+      "type": "integer"
+     },
+     "evidence": {
+      "type": "string",
+      "enum": [
+       "reproduced",
+       "traced",
+       "inferred"
+      ]
+     },
+     "what_goes_wrong": {
+      "type": "string"
+     },
+     "reproduction": {
+      "type": "string"
+     },
+     "impact": {
+      "type": "string"
+     },
+     "suggested_fix": {
+      "type": "string"
+     },
+     "patch_file": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "severity",
+     "kind",
+     "file",
+     "line_start",
+     "line_end",
+     "evidence",
+     "what_goes_wrong",
+     "reproduction",
+     "impact",
+     "suggested_fix",
+     "patch_file"
+    ]
+   }
+  },
+  "not_covered": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "held_up": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "verdict",
+  "summary",
+  "findings",
+  "held_up",
+  "not_covered"
+ ]
+}
