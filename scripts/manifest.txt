@@ -43,6 +43,7 @@ claude/settings.template.json
 claude/skills/build-with-agent-team/SKILL.md
 claude/skills/codex-review-loop/SKILL.md
 claude/skills/codex-review-loop/references/prompts.md
+claude/skills/codex-review-loop/scripts/Dockerfile.example
 claude/skills/codex-review-loop/scripts/first.schema.json
 claude/skills/codex-review-loop/scripts/lanes.env.example
 claude/skills/codex-review-loop/scripts/lanes.sh

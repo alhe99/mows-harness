@@ -31,17 +31,25 @@ MEMORY=${MEMORY:-4g} CPUS=${CPUS:-2} STOP_AT=${STOP_AT:-75} LANES=${LANES:-} LAN
 PRE=lane-$RUN NET=lane-$RUN
 if [ "$1" != limits ]; then : "${REPO:?}" "${DIR:?}" "${BASE:?}" "${LANES:?}" "${DOCKERFILE:?}"; fi
 
-# The Linux binary behind the `codex` command, so that the image needs no Codex of its own.
+# Portable realpath: resolves symlinks when the path exists, normalizes otherwise (BSD realpath lacks -m).
+abs_path() { python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+
+# The Linux binary behind the `codex` command, so that a Linux image needs no Codex of its own.
 codex_binary() {
-  local want found
-  want=$(codex --version) || die "codex is not installed or not on PATH"
+  local want cmd found
+  want=$(codex --version 2>/dev/null) || return 1
+  cmd=$(command -v codex 2>/dev/null) || return 1
   while read -r found; do
-    [ "$(head -c4 "$found" | tail -c3)" = ELF ] || continue
+    [ "$(head -c4 "$found" 2>/dev/null | tail -c3)" = ELF ] || continue
     [ "$("$found" --version 2>/dev/null)" = "$want" ] || continue
-    readlink -f "$found"; return
-  done < <(find -L "$(dirname "$(dirname "$(readlink -f "$(command -v codex)")")")" ~/.codex/packages \
+    abs_path "$found"; return 0
+  done < <(find -L "$(dirname "$(dirname "$(abs_path "$cmd")")")" ~/.codex/packages \
     -type f -path '*/bin/codex' -perm -u+x 2>/dev/null)
-  die "no Linux binary for '$want' found; set CODEX_BIN"
+  return 1
+}
+
+image_has_codex() {
+  docker run --rm --user "$(id -u):$(id -g)" "$PRE" sh -c 'command -v codex >/dev/null 2>&1'
 }
 
 lane() { case " $LANES " in *" $1 "*) ;; *) die "no lane '$1' in LANES ($LANES)" ;; esac; }
@@ -85,10 +93,14 @@ mirror() {
   echo "$ref" >"$DIR/commit"
 }
 
-base() {
+ensure_image() {
+  [ -f "$DOCKERFILE" ] || die "no Dockerfile at $DOCKERFILE (copy scripts/Dockerfile.example)"
   mkdir -p "$DIR"; [ -s "$DIR/commit" ] || mirror "$BASE"
   # From stdin, so that no directory is sent along: DIR holds copies of the sign-in.
   docker build -q -t "$PRE" - <"$DOCKERFILE" >/dev/null
+}
+
+base() {
   # --internal: no way out except through the proxy, which only knows the hosts in ALLOW.
   docker network create --internal --label "lanes=$RUN" "$NET" >/dev/null
   docker run -d --name "$PRE-proxy" --label "lanes=$RUN" --user 1000 --memory 128m --cap-drop ALL \
@@ -111,11 +123,37 @@ contain() {
 }
 
 up() {
-  case "$(realpath -m "$DIR")/" in "$(realpath "$REPO")"/*) die "DIR must be outside REPO" ;; esac
+  case "$(abs_path "$DIR")/" in "$(abs_path "$REPO")"/*) die "DIR must be outside REPO" ;; esac
   [ -f ~/.codex/auth.json ] || die "Codex is not signed in on this machine"
-  local bin root l d
-  bin=${CODEX_BIN:-$(codex_binary)}; root=$(dirname "$(dirname "$bin")")
-  docker container inspect "$PRE-proxy" >/dev/null 2>&1 || base
+  local has_proxy=0 bin root l d
+  local codex_args=()
+  if [ -n "${CODEX_BIN:-}" ] && [ "$CODEX_BIN" != in-image ]; then
+    bin=$(abs_path "$CODEX_BIN")
+    [ -x "$bin" ] || die "CODEX_BIN='$CODEX_BIN' is not an executable file"
+    root=$(dirname "$(dirname "$bin")")
+    codex_args=(-v "$root:/codex:ro" -e "CODEX=/codex/${bin#"$root"/}")
+  fi
+  if docker container inspect "$PRE-proxy" >/dev/null 2>&1; then
+    has_proxy=1
+  else
+    ensure_image
+  fi
+  if [ "${#codex_args[@]}" -eq 0 ]; then
+    if [ "${CODEX_BIN:-}" = in-image ]; then
+      image_has_codex || die "CODEX_BIN=in-image, but 'codex' is not on PATH in image '$PRE'; uncomment 'RUN npm install -g @openai/codex' in your Dockerfile (see scripts/Dockerfile.example) and run up again"
+      codex_args=(-e CODEX=codex)
+    elif [ "$(uname -s)" = Linux ] && bin=$(codex_binary); then
+      root=$(dirname "$(dirname "$bin")")
+      codex_args=(-v "$root:/codex:ro" -e "CODEX=/codex/${bin#"$root"/}")
+    elif image_has_codex; then
+      codex_args=(-e CODEX=codex)
+    elif [ "$(uname -s)" != Linux ]; then
+      die "on $(uname -s), host Codex binaries cannot run in Linux containers and 'codex' is not installed in image '$PRE'; uncomment 'RUN npm install -g @openai/codex' in your Dockerfile (see scripts/Dockerfile.example) and set CODEX_BIN=in-image"
+    else
+      die "no Linux ELF codex binary found on host and 'codex' is not installed in image '$PRE'; set CODEX_BIN=/path/to/codex, or uncomment 'RUN npm install -g @openai/codex' in your Dockerfile and set CODEX_BIN=in-image"
+    fi
+  fi
+  [ "$has_proxy" -eq 1 ] || base
   # shellcheck disable=SC2048
   for l in ${*:-$LANES}; do
     lane "$l"; d=$DIR/$l
@@ -130,7 +168,7 @@ up() {
     install -m 600 ~/.codex/auth.json "$d/home/auth.json" # preflight-allow: under DIR, not a home path
     cp "$HERE/first.schema.json" "$HERE/next.schema.json" "$d/io/"
     contain "$l" "$d/work" -v "$d/home:/codex-home" -v "$d/io:/io" -v "$DIR/mirror:/mirror:ro" \
-      -v "$root:/codex:ro" -e "CODEX=/codex/${bin#"$root"/}" -e CODEX_HOME=/codex-home \
+      "${codex_args[@]}" -e CODEX_HOME=/codex-home \
       -e HTTPS_PROXY=http://proxy:3128 -e HTTP_PROXY=http://proxy:3128
     echo "$l up at $(cut -c1-12 "$DIR/commit")"
   done
@@ -140,14 +178,14 @@ box() {
   [ -d "${2:-}" ] || die "usage: box <name> <dir>"
   case " $LANES proxy " in *" $1 "*) die "'$1' is taken" ;; esac
   docker container inspect "$PRE-proxy" >/dev/null 2>&1 || die "run up first"
-  contain "$1" "$(realpath "$2")"
+  contain "$1" "$(abs_path "$2")"
   echo "$PRE-$1: edit and use git in $2 on this machine, run code with: sh $1 '<command>'"
 }
 
 check() {
   local l=${LANES%% *} u
   # shellcheck disable=SC2016
-  in_lane "$l" '"$CODEX" --version; command -v curl git >/dev/null' || die "the image needs curl and git"
+  in_lane "$l" '"$CODEX" --version; command -v curl git >/dev/null' || die "the image needs codex, curl and git"
   in_lane "$l" 'curl -sS -m 10 -o /dev/null https://chatgpt.com/' || die "the model cannot be reached"
   for u in https://github.com https://example.com "--noproxy * http://1.1.1.1"; do # preflight-allow: public address, must not answer
     ! in_lane "$l" "set -f; curl -sS -m 5 -o /dev/null $u" 2>/dev/null || die "NOT sealed: $u answers"
@@ -175,11 +213,11 @@ start() {
   [ -z "$(find "$io" -name '*.out.json' -size +0)" ] || kind=next
   # Codex's own sandbox is off because the container is the sandbox. Never do this outside one.
   # shellcheck disable=SC2016
-  docker exec -i "$PRE-$1" sh -c '"$CODEX" exec "$@"' codex "${args[@]}" \
+  docker exec -i "$PRE-$1" sh -c '"$CODEX" exec "$@"' codex ${args[@]+"${args[@]}"} \
     --output-schema "/io/$kind.schema.json" --json --ignore-user-config -m "$MODEL" --effort "$EFFORT" \
     --dangerously-bypass-approvals-and-sandbox -o "/io/$2.out.json" - \
     <"$io/$2.prompt.md" >"$io/$2.jsonl" 2>&1 || true
-  [ -s "$thread" ] || sed -n 's/.*"thread.started","thread_id":"\([^"]*\)".*/\1/p' "$io/$2.jsonl" | head -1 >"$thread"
+  [ -s "$thread" ] || sed -n 's/.*"thread.started","thread_id":"\([^"]*\)".*/\1/p' "$io/$2.jsonl" | head -n 1 >"$thread"
   # A refused first run leaves nothing worth resuming.
   if [ $kind = first ] && [ ! -s "$io/$2.out.json" ] && grep -q 'flagged for' "$io/$2.jsonl"; then rm -f "$thread"; fi
   docker stop -t 2 "$PRE-$1" >/dev/null
@@ -215,6 +253,6 @@ down() {
 cmd=$1; shift
 case $cmd in
   limits | up | box | check | start | show | status | sync | down) "$cmd" "$@" ;;
-  sh) l=$1; shift; in_lane "$l" "$*" ;;
+  sh) [ $# -ge 2 ] || die "usage: sh <name> <command>"; l=$1; shift; in_lane "$l" "$*" ;;
   *) die "unknown command '$cmd'; try help" ;;
 esac
