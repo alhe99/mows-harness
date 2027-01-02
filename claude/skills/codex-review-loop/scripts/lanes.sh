@@ -182,15 +182,17 @@ box() {
   [ -d "${2:-}" ] || die "usage: box <name> <dir>"
   case " $LANES proxy " in *" $1 "*) die "'$1' is taken" ;; esac
   docker container inspect "$PRE-proxy" >/dev/null 2>&1 || die "run up first"
-  local dir args=(); dir=$(abs_path "$2")
+  local dir; dir=$(abs_path "$2")
   # Reviewers' patches run in a box, so what it leaves behind is theirs too: PREPARE does not run there a second time, and the
   # .git this machine uses cannot be changed from inside.
   if [ -n "${PREPARE:-}" ] && [ -z "${FORCE:-}" ] && grep -qxF "$dir" "$DIR/boxed" 2>/dev/null; then
     die "a box has run in $dir, and PREPARE would run what it left on this machine; use a new worktree, or FORCE=1"
   fi
+  [ -e "$dir/.git" ] && [ ! -L "$dir/.git" ] || die "$dir is not the top of a git worktree: a box could plant a .git there for this machine to use"
+  # git on this machine would enter a submodule and obey the .git in it, which a box can write
+  [ -z "$(git -C "$dir" ls-files -s | sed -n '/^160000 /p')" ] || die "$dir has submodules; give the box a worktree without them"
   echo "$dir" >>"$DIR/boxed"
-  [ ! -e "$dir/.git" ] || args=(-v "$dir/.git:/work/.git:ro")
-  contain "$1" "$dir" ${args[@]+"${args[@]}"}
+  contain "$1" "$dir" -v "$dir/.git:/work/.git:ro"
   echo "$PRE-$1: edit and use git in $2 on this machine, run code with: sh $1 '<command>'"
 }
 
