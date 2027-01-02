@@ -5,7 +5,7 @@ the file; write \\n and \\t for a line break or a tab. Each command first has to
 that a stopped container does not look like a caught bug. One line per bug: caught, SURVIVED (the tests stayed
 green) or MOVED (the code changed: plant it again by hand, do not count it as caught). Exits 1 unless all are
 caught. Needs a clean checkout, and restores every file. With containers, run it on the host and let the
-commands be `docker exec ...`."""
+commands be `bash <path>/lanes.sh sh <box> ...`, which copies the planted bug in; `docker exec` would not."""
 import argparse, csv, shlex, subprocess, sys
 from pathlib import Path
 

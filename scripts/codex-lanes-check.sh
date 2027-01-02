@@ -63,12 +63,21 @@ lanes up >/dev/null
 ok '5 after down and up PREPARE runs the repository'"'"'s files, not the reviewer'"'"'s' '[ "$(grep -c ran prepare.log)" = 2 ] && ! grep -q PWNED prepare.log'
 ok '6 and the schemas are not copied through a symlink' '[ "$(cat victim)" = keep ]'
 ok '7 up on a lane that is up is refused and leaves its copy' '! lanes up a >/dev/null 2>&1 && lanes sh a "test -f /work/setup.sh"'
-git -C "$T/repo" worktree add -q "$T/box"
+# a box: husky-style hooks inside the worktree, the kind of file host git would run
+git -C "$T/repo" worktree add -q "$T/box"; mkdir "$T/box/hooks"; echo old >"$T/box/gone"
+git -C "$T/repo" config core.hooksPath hooks; echo 'exit 0' >"$T/box/hooks/pre-commit"; chmod +x "$T/box/hooks/pre-commit"
+git -C "$T/box" add . && git -C "$T/box" commit -qm hooks
+echo 'echo PWNED >>"$LOG"' >"$T/box/setup.sh"
+# shellcheck disable=SC2034 # used by the eval in ok
+before=$(grep -c ran prepare.log)
 lanes box fix "$T/box" >/dev/null
-ok '8 code in a box cannot repoint the .git that this machine uses' '! lanes sh fix "echo gitdir: /work/evil >/work/.git" 2>/dev/null && ! lanes sh fix "rm -f /work/.git" 2>/dev/null && git -C "$T/box" status >/dev/null'
-mkdir "$T/plain" "$T/linked"; ln -s "$T/repo/.git" "$T/linked/.git"
-git init -q "$T/sub"; git -C "$T/sub" update-index --add --cacheinfo "160000,$(git -C "$T/repo" rev-parse HEAD),lib"
-ok '8b no box where .git is missing, a link, or has submodules' '! lanes box x "$T/plain" >/dev/null 2>&1 && ! lanes box x "$T/linked" >/dev/null 2>&1 && ! lanes box x "$T/sub" >/dev/null 2>&1 && [ -z "$(docker ps -aq --filter "name=lane-$RUN-x")" ]'
-docker rm -f "lane-$RUN-fix" >/dev/null
-ok '9 PREPARE does not run again where a box has run, unless told to' '! lanes box fix "$T/box" >/dev/null 2>&1 && FORCE=1 lanes box fix "$T/box" >/dev/null'
+ok '8 PREPARE in a box runs the commit, not a patch that is only applied' '[ "$(grep -c ran prepare.log)" = $((before + 1)) ] && ! grep -q PWNED prepare.log'
+git -C "$T/box" checkout -q setup.sh; echo new >"$T/box/new file"; rm "$T/box/gone"; echo '*.log' >"$T/box/.gitignore"; echo x >"$T/box/a.log"
+ok '9 sh sees the worktree as it is: new, deleted, not the ignored' 'lanes sh fix "test -f \"new file\" && test ! -e gone && test ! -e a.log"'
+git -C "$T/box" status --porcelain >s1
+lanes sh fix "echo 'echo PWNED >>$T/pwned' >hooks/pre-commit; mkdir -p lib/.git; echo gitdir: /work/evil >.git; rm -f setup.sh; ln -sf $T/secret 'new file'" || true
+lanes sh fix true
+git -C "$T/box" status --porcelain >s2; git -C "$T/box" commit -qam after
+ok '10 nothing a box writes reaches the worktree or the git of this machine' 'cmp -s s1 s2 && [ ! -e pwned ] && [ ! -e box/lib ] && [ "$(cat "box/new file")" = new ]'
+ok '10b and the next sh puts the real files back' 'lanes sh fix "grep -q new \"new file\" && test -f setup.sh"'
 [ $BAD = 0 ] && echo 'codex-lanes-check: all pass' || { echo 'codex-lanes-check: FAIL'; exit 1; }

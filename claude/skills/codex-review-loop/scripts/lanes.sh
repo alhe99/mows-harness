@@ -12,7 +12,8 @@
 #   show <lane> <tag>      the answer as Markdown (or why there is none)
 #   status                 last verdict and commit of every lane, and whether all agree on the synced commit
 #   sync <ref>             put every lane on a new commit of the repository
-#   box <name> <dir>       a container without Codex for a directory of yours: run reviewers' patches there
+#   box <name> <dir>       a container without Codex for a worktree of yours: run reviewers' patches there. It works on a
+#                          copy, which every sh brings up to date; nothing it writes comes back
 #   sh <name> <command>    run a command in a lane or box
 #   down                   remove containers, network and the copies of the Codex sign-in; keep reports
 set -euo pipefail
@@ -182,18 +183,30 @@ box() {
   [ -d "${2:-}" ] || die "usage: box <name> <dir>"
   case " $LANES proxy " in *" $1 "*) die "'$1' is taken" ;; esac
   docker container inspect "$PRE-proxy" >/dev/null 2>&1 || die "run up first"
-  local dir; dir=$(abs_path "$2")
-  # Reviewers' patches run in a box, so what it leaves behind is theirs too: PREPARE does not run there a second time, and the
-  # .git this machine uses cannot be changed from inside.
-  if [ -n "${PREPARE:-}" ] && [ -z "${FORCE:-}" ] && grep -qxF "$dir" "$DIR/boxed" 2>/dev/null; then
-    die "a box has run in $dir, and PREPARE would run what it left on this machine; use a new worktree, or FORCE=1"
-  fi
-  [ -e "$dir/.git" ] && [ ! -L "$dir/.git" ] || die "$dir is not the top of a git worktree: a box could plant a .git there for this machine to use"
-  # git on this machine would enter a submodule and obey the .git in it, which a box can write
-  [ -z "$(git -C "$dir" ls-files -s | sed -n '/^160000 /p')" ] || die "$dir has submodules; give the box a worktree without them"
-  echo "$dir" >>"$DIR/boxed"
-  contain "$1" "$dir" -v "$dir/.git:/work/.git:ro"
-  echo "$PRE-$1: edit and use git in $2 on this machine, run code with: sh $1 '<command>'"
+  local dir b=$DIR/.boxes/$1; dir=$(abs_path "$2")
+  git -C "$dir" rev-parse -q --verify HEAD >/dev/null || die "$dir is not a git worktree"
+  ! docker container inspect "$PRE-$1" >/dev/null 2>&1 || die "'$1' is already up"
+  # Reviewers' patches run in a box, so it never sees $dir: git there obeys hooks and settings that code in the box could write.
+  # It gets a copy, made from the commit so that PREPARE does not meet a patch that is only applied; sh brings the rest over.
+  rm -rf "$b"; mkdir -p "$b/work"; echo "$dir" >"$b/dir"
+  git -C "$dir" archive HEAD | tar -xf - -C "$b/work"
+  contain "$1" "$b/work"
+  git -C "$dir" ls-tree -rz --name-only HEAD | docker exec -i "$PRE-$1" sh -c 'cat >/tmp/.synced'
+  echo "$PRE-$1: edit and use git in $2 on this machine, run code with: sh $1 '<command>' (what it writes stays in the box)"
+}
+
+# The files of a box's directory as they are now, ignored ones left out. Unpacked inside, where a planted link leads nowhere.
+fill_box() {
+  local dir; dir=$(cat "$DIR/.boxes/$1/dir"); docker start "$PRE-$1" >/dev/null
+  git -C "$dir" ls-files -coz --exclude-standard | docker exec -i "$PRE-$1" sh -ec \
+    'cat >/tmp/.new; [ ! -s /tmp/.synced ] || xargs -0 rm -f -- </tmp/.synced; mv /tmp/.new /tmp/.synced'
+  git -C "$dir" ls-files -coz --exclude-standard | python3 -I -c '
+import os, sys, tarfile
+os.chdir(sys.argv[1])
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+    for name in sorted(set(filter(None, sys.stdin.buffer.read().split(b"\0")))):
+        if os.path.lexists(name): tar.add(os.fsdecode(name), recursive=False)
+' "$dir" | docker exec -i "$PRE-$1" tar -xof - -C /work
 }
 
 check() {
@@ -272,6 +285,6 @@ down() {
 cmd=$1; shift
 case $cmd in
   limits | up | box | check | start | show | status | sync | down) "$cmd" "$@" ;;
-  sh) [ $# -ge 2 ] || die "usage: sh <name> <command>"; l=$1; shift; in_lane "$l" "$*" ;;
+  sh) [ $# -ge 2 ] || die "usage: sh <name> <command>"; l=$1; shift; [ ! -e "$DIR/.boxes/$l" ] || fill_box "$l"; in_lane "$l" "$*" ;;
   *) die "unknown command '$cmd'; try help" ;;
 esac
