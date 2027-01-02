@@ -52,7 +52,7 @@ await page.click('.gw:not([hidden]) .gp.on iframe', { position: { x: 300, y: 300
 await sleep(100);
 await typeAndSee('2 after a click in the terminal', 'cc-a-one');
 for (const [x, y] of [[100, 300], [120, 320], [140, 340], [700, 30], [900, 60], [700, 500], [60, 200], [1400, 20]]) { await page.mouse.move(x, y); await sleep(40); }
-await typeAndSee('3 after mouse moves over sidebar, strip, pane header, pane', 'cc-a-one');
+await typeAndSee('3 after mouse moves over sidebar, bar, pane', 'cc-a-one');
 // 4. a fleet event (the 2 s stream) re-renders the grid
 await page.evaluate(F => window.__emit('fleet', F.map(f => ({ ...f, rel: f.rel + 1000, snippet: 'x' }))), FLEET);
 await sleep(300);
@@ -69,15 +69,15 @@ await sleep(300);
 console.log('after zoom click', await where());
 await typeAndSee('6 zoom button -> typing still lands in the pane', 'cc-a-two');
 await page.click('.gw:not([hidden]) .gp.on .gzoom'); await sleep(200);
-// 7. open a second tab via the row, then click the first tab in the strip
+// 7. open a second tab via the row, then click a row of the split
 await page.click('#gsb .gr[data-name="cc-b-three"]');
 await page.waitForFunction(() => [...document.querySelectorAll('iframe.gfr')].every(f => f.contentWindow?.term));
 await sleep(600);
 await typeAndSee('7 new tab -> typing lands in its pane', 'cc-b-three');
-await page.click('#gtabs .gt:first-child');
+await page.click('#gsb .gr[data-name="cc-a-two"]');
 await sleep(400);
-console.log('after strip click', await where());
-await typeAndSee('8 strip tab click -> typing lands in the focused pane of that tab', 'cc-a-two');
+console.log('after split row click', await where());
+await typeAndSee('8 a row of the split -> typing lands in that pane', 'cc-a-two');
 // 9. a file dropped on the pane: /shot, then the path pasted, then typing goes on
 {
   const f = frameOf('cc-a-two');

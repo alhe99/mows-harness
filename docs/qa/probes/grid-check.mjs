@@ -1,5 +1,5 @@
 // Grid view probe (docs/superpowers/specs/2026-10-11-grid-view-design.md). Exit code is the verdict.
-// usage: node docs/qa/probes/grid-check.mjs <chromium|webkit> <open|groups|persist|ended|phone|drag|keys|tabs|park|leak|sidebar|deeplink|picker|kill|svc|all>
+// usage: node docs/qa/probes/grid-check.mjs <chromium|webkit> <open|groups|persist|ended|phone|drag|keys|list|park|leak|sidebar|deeplink|picker|kill|svc|all>
 // env: DASH (default http://127.0.0.1:3105), PLAYWRIGHT (module path; default: the repo's)
 // Runs against the shell on the dev instance with a FIXTURE fleet (boot snapshot rewritten in flight, EventSource faked, every /term/*
 // answered with a stub page that speaks the grid-mod / grid-key messages), so nothing here reaches ttyd or a real session.
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 const pw = await import(process.env.PLAYWRIGHT || 'playwright').catch(() => { console.error('grid-check: playwright is not installed (npm ci --ignore-scripts)'); process.exit(2); });
 const engine = process.argv[2] || 'chromium';
 const mode = process.argv[3] || 'all';
-const MODES = ['open', 'groups', 'persist', 'ended', 'phone', 'drag', 'keys', 'tabs', 'park', 'leak', 'sidebar', 'deeplink', 'picker', 'kill', 'svc'];
+const MODES = ['open', 'groups', 'persist', 'ended', 'phone', 'drag', 'keys', 'list', 'park', 'leak', 'sidebar', 'deeplink', 'picker', 'kill', 'svc'];
 if (mode !== 'all' && !MODES.includes(mode)) { console.error(`grid-check: mode is one of ${MODES.join(' ')} all`); process.exit(2); }
 const DASH = process.env.DASH || 'http://127.0.0.1:3105';
 const browser = await pw[engine].launch();
@@ -38,8 +38,8 @@ window.__send = key => parent.postMessage({ t: 'grid-key', key }, location.origi
 addEventListener('keydown', e => { const key = chordOf(e, window.__mod || detectMod()); if (key) { e.preventDefault(); window.__send(key); } });
 </script>term</body>`;
 async function open(opts = {}) {
-  const { w = 1600, h = 900, fleet = FLEET, touch = false, keep } = opts;
-  const ctx = keep || await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, serviceWorkers: 'block' });
+  const { w = 1600, h = 900, fleet = FLEET, touch = false, motion = false, keep } = opts;
+  const ctx = keep || await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, serviceWorkers: 'block', reducedMotion: motion ? 'no-preference' : 'reduce' }); // geometry is read right after an act: no motion, except where it is the subject
   if (!keep) {
     await ctx.addInitScript(() => {
       const all = (window.__es = []);
@@ -65,26 +65,31 @@ async function open(opts = {}) {
   await page.waitForSelector('#grid, [data-view=grid-phone]', { state: 'attached' });
   return { ctx, page };
 }
-const st = page => page.evaluate(() => window.__grid.state());
+// the state's views in creation order (it keeps them by recency)
+const st = page => page.evaluate(() => { const s = window.__grid.state(); return { ...s, tabs: [...s.tabs].sort((a, b) => +a.id.slice(1) - +b.id.slice(1)) }; });
 const panes = page => page.$$eval('.gw:not([hidden]) .gp', ps => ps.map(p => ({ name: p.dataset.name, on: p.classList.contains('on'), needs: p.classList.contains('needs'), ended: p.classList.contains('ended'), src: p.querySelector('iframe')?.getAttribute('src') || '', shown: p.getClientRects().length > 0 })));
-const tabs = page => page.$$eval('#gtabs .gt', ts => ts.map(t => ({ id: t.dataset.id, on: t.classList.contains('on'), text: t.textContent.trim(), state: t.querySelector('.gdot')?.dataset.state })));
+const tabs = async page => { const s = await st(page); return s.tabs.map(t => ({ id: t.id, on: t.id === s.active, panes: t.panes })); };
+const away = page => page.mouse.move(1000, 500); // off the list: its order is free to change again
+const blurAll = page => page.click('#gsb .ghd b'); // the keyboard out of any terminal
+const emit = async (page, name, patch) => { await page.evaluate(([n, p]) => window.__emit('fleet', window.__grid.fleet().map(f => (f.name === n ? { ...f, ...p } : f))), [name, patch]); await page.waitForTimeout(40); };
+const list = page => page.$$eval('#gsb details.gg', ds => ds.map(d => ({ k: d.dataset.k, n: d.querySelector('summary span').textContent, rows: [...d.querySelectorAll('.gr')].map(r => r.dataset.name) })));
 const row = (page, name) => page.locator(`#gsb .gr[data-name="${name}"]`);
 // never-reload guard: wait until every pane iframe has loaded its stub, then tag each contentWindow; kept() is true while every iframe
 // still holds its tag (a re-inserted or reloaded iframe gets a fresh window at once) and every stub has loaded exactly once
 const mark = async page => {
   await page.waitForFunction(() => [...document.querySelectorAll('iframe.gfr')].every(f => f.contentDocument?.body?.dataset.stub === '1' && window.__loads?.[new URL(f.src).search] >= 1));
-  await page.evaluate(() => document.querySelectorAll('iframe.gfr').forEach(f => { f.contentWindow.__mark = 1; }));
+  await page.evaluate(() => { document.querySelectorAll('iframe.gfr').forEach(f => { f.contentWindow.__mark = 1; }); for (const k in window.__loads) window.__loads[k] = 1; }); // a session moved into a split has loaded twice by then, rightly
 };
 const kept = async page => { await page.waitForTimeout(300); return page.evaluate(() => [...document.querySelectorAll('iframe.gfr')].map(f => ({ name: f.closest('.gp')?.dataset.name, mark: f.contentWindow?.__mark === 1, loads: window.__loads?.[new URL(f.src).search] || 0 }))); };
 const allKept = k => k.length > 0 && k.every(x => x.mark && x.loads === 1);
 
 async function openMode() {
   const { ctx, page } = await open();
-  check('1 mounts: body.gridv, sidebar, empty tab strip, 7 rows', await page.evaluate(() => document.body.classList.contains('gridv') && !!document.querySelector('#gsb') && document.querySelectorAll('#gtabs .gt').length === 0 && document.querySelectorAll('#gsb .gr').length === 7));
+  check('1 mounts: body.gridv, sidebar, no tab strip, 7 rows', await page.evaluate(() => document.body.classList.contains('gridv') && !!document.querySelector('#gsb') && !document.querySelector('#gtabs') && document.querySelectorAll('#gsb .gr').length === 7));
   await row(page, 'cc-alpha-api').click();
   let p = await panes(page), t = await tabs(page);
   check('2 click a row: one tab, one pane, iframe src attaches that name with a tab id', t.length === 1 && t[0].on && p.length === 1 && /^\/term\/\?arg=attach&arg=cc-alpha-api&arg=[0-9a-f]{8}&v=3$/.test(p[0].src) && p[0].on, p);
-  check('3 the row is marked open', await row(page, 'cc-alpha-api').getAttribute('data-open') === '1');
+  check('3 the row is the current one, and the bar names it with its project', await row(page, 'cc-alpha-api').getAttribute('aria-current') === 'true' && (await page.locator('.gp .gph').innerText()).replace(/\s+/g, ' ').trim() === 'api alpha Split');
   await row(page, 'cc-alpha-web').click({ modifiers: ['Shift'] });
   p = await panes(page);
   check('4 split: two panes in the same tab, focus on the new one, needs-you class', (await tabs(page)).length === 1 && p.map(x => x.name).join() === 'cc-alpha-api,cc-alpha-web' && p[1].on && p[1].needs, p);
@@ -97,18 +102,18 @@ async function openMode() {
   let k = await kept(page);
   check('6 click an open row: back to its tab, same iframe (src unchanged -> no second socket), no iframe reloaded', (await tabs(page))[0].on && p[0].src === src0 && await page.evaluate(() => document.querySelectorAll('iframe[src*="cc-alpha-api"]').length === 1) && k.length === 3 && allKept(k), k);
   await row(page, 'cc-beta-data').click({ modifiers: ['Shift'] });
-  check('7 split of a session open in another tab goes to that tab instead', (await tabs(page))[1].on && (await panes(page)).length === 1);
+  check('7 split of a session open in another view brings it here: one view, three panes, still one iframe of it', (await tabs(page)).length === 1 && (await panes(page)).length === 3 && await page.evaluate(() => document.querySelectorAll('iframe[src*="cc-beta-data"]').length === 1));
   await row(page, 'cc-alpha-api').click();
-  for (const n of ['cc-beta-infra', 'cc-gamma-x', 'cc-gamma-y', 'cc-gamma-z']) await row(page, n).click({ modifiers: ['Shift'] });
+  for (const n of ['cc-beta-infra', 'cc-gamma-x', 'cc-gamma-z']) await row(page, n).click({ modifiers: ['Shift'] });
   p = await panes(page);
   check('8 six panes in 3 columns and 2 rows, each ≥ 160 px wide', p.length === 6 && (await st(page)).tabs[0].cols.length === 3 && await page.evaluate(() => { const r = [...document.querySelectorAll('.gw:not([hidden]) .gp')].map(x => x.getBoundingClientRect()); return r.every(x => x.width >= 160) && new Set(r.map(x => Math.round(x.top))).size === 2; }));
   await page.evaluate(() => window.__emit('fleet', [...window.__grid.fleet(), { sid8: '9999zzzz', name: 'cc-seven', label: '7', proj: 'zeta', state: 'idle', rel: Date.now(), snippet: '' }]));
   await row(page, 'cc-seven').click({ modifiers: ['Shift'] });
-  check('9 the 7th split is refused with a notice; still 6 panes', (await panes(page)).length === 6 && /6 panes/.test(await page.locator('#gnotice').textContent()));
+  check('9 the 7th split is refused with a notice; still 6 panes', (await panes(page)).length === 6 && /6 terminals/.test(await page.locator('#gnotice').textContent()));
   await mark(page);
   await page.locator('.gw:not([hidden]) .gp[data-name="cc-gamma-z"] .gclose').click();
   k = await kept(page);
-  check('10 close a pane: 5 left, the others keep their iframes (not reloaded)', (await panes(page)).length === 5 && k.length === 6 && allKept(k), k);
+  check('10 close a pane: 5 left, the others keep their iframes (not reloaded)', (await panes(page)).length === 5 && k.length === 5 && allKept(k), k);
   await page.setViewportSize({ width: 900, height: 900 });
   await page.evaluate(() => window.__emit('fleet', window.__grid.fleet().map(f => ({ ...f, rel: f.rel + 1 }))));
   k = await kept(page);
@@ -116,36 +121,47 @@ async function openMode() {
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.evaluate(() => window.__emit('fleet', window.__grid.fleet().map(f => ({ ...f, rel: f.rel + 1 }))));
   const k2 = await kept(page);
-  check('10b a desktop window narrowed below 1024 px and widened again keeps the grid and every iframe across fleet ticks', narrow && k.length === 6 && allKept(k) && k2.length === 6 && allKept(k2), { narrow, k, k2 });
-  await page.locator('#gtabs .gt.on .gx').click();
-  check('11 close the active tab: the other becomes active', (await tabs(page)).length === 1 && (await tabs(page))[0].on);
+  check('10b a desktop window narrowed below 1024 px and widened again keeps the grid and every iframe across fleet ticks', narrow && k.length === 5 && allKept(k) && k2.length === 5 && allKept(k2), { narrow, k, k2 });
+  await row(page, 'cc-seven').click(); await mark(page); await page.keyboard.press('Control+Shift+KeyX'); await page.waitForTimeout(80);
+  check('11 Mod+X on a lone terminal: the view before it is back', (await tabs(page)).length === 1 && (await panes(page)).length === 5);
   check('12 no console or page errors', errors.length === 0, errors);
   await ctx.close();
 }
 async function groupsMode() {
   const { ctx, page } = await open();
   // rename: the pencil turns the label into an input, Enter posts /a/label; the fleet stream brings the new label; Escape cancels without a post
-  await row(page, 'cc-alpha-api').locator('.gren').click();
+  await row(page, 'cc-alpha-api').hover(); await row(page, 'cc-alpha-api').locator('.gren').click();
   await page.waitForFunction(() => /** @type {any} */ (document.activeElement)?.name === 'label'); // focus lands on the next frame
   check('0a the pencil opens the rename input with the current label selected, no tab opened', await page.evaluate(() => { const i = document.querySelector('#gsb .gr[data-name="cc-alpha-api"] .grn input[name=label]'); return !!i && document.activeElement === i && i.value === 'api' && i.selectionEnd === 3; }));
   await page.keyboard.type('billing'); await page.keyboard.press('Enter');
   await page.waitForFunction(() => !document.querySelector('#gsb .grn'));
   await page.evaluate(() => window.__emit('fleet', window.__grid.fleet().map(f => (f.name === 'cc-alpha-api' ? { ...f, label: 'billing' } : f))));
   check('0b Enter posts name and label, the input closes, the row shows the label the stream brings', posted.join() === 'name=cc-alpha-api&label=billing' && (await row(page, 'cc-alpha-api').locator('.lb').textContent()) === 'billing' && (await st(page)).tabs.length === 0);
-  await row(page, 'cc-alpha-api').locator('.gren').click(); await page.waitForFunction(() => /** @type {any} */ (document.activeElement)?.name === 'label');
+  await row(page, 'cc-alpha-api').hover(); await row(page, 'cc-alpha-api').locator('.gren').click(); await page.waitForFunction(() => /** @type {any} */ (document.activeElement)?.name === 'label');
   await page.keyboard.type('x'); await page.keyboard.press('Escape');
   check('0c Escape cancels without a post', !(await page.$('#gsb .grn')) && posted.length === 1);
-  const groups = () => page.$$eval('#gsb details.gg', ds => ds.map(d => ({ proj: d.dataset.proj, open: d.open, sum: d.querySelector('summary').textContent.trim(), rows: [...d.querySelectorAll('.gr')].map(r => r.dataset.name) })));
-  let g = await groups();
-  check('1 grouped by proj, groups in the order their oldest session opened, open, needs count in the summary', g.map(x => x.proj).join() === 'alpha,beta,gamma' && g[0].sum === 'alpha · 1' && g[1].sum === 'beta' && g.every(x => x.open), g);
-  check('2 rows inside a group in the order they opened, whatever their state', g[0].rows.join() === 'cc-alpha-api,cc-alpha-web' && g[1].rows.join() === 'cc-beta-data,cc-beta-infra');
-  await page.evaluate(() => window.__emit('fleet', window.__grid.fleet().map(f => (f.name === 'cc-alpha-web' ? { ...f, state: 'idle', rel: Date.now() } : f.name === 'cc-gamma-z' ? { ...f, state: 'needs-you' } : f))));
-  g = await groups();
-  check('2b a state change or fresh activity moves nothing', g.map(x => x.proj).join() === 'alpha,beta,gamma' && g[0].rows.join() === 'cc-alpha-api,cc-alpha-web' && g[2].rows.join() === 'cc-gamma-x,cc-gamma-y,cc-gamma-z', g);
-  await page.evaluate(() => window.__emit('fleet', window.__grid.fleet().map(f => (f.name === 'cc-alpha-web' ? { ...f, state: 'needs-you' } : f.name === 'cc-gamma-z' ? { ...f, state: 'idle' } : f))));
-  await page.click('#ggroup');
-  check('3 flat: no groups, rows in fleet order, button reads grouped', await page.evaluate(() => document.querySelectorAll('#gsb details.gg').length === 0 && document.querySelectorAll('#gsb .gr').length === 7) && (await page.locator('#ggroup').textContent()) === 'grouped');
-  check('4 the sidebar head is the group toggle only: no filter box, no modifier select (that lives on /system)', await page.evaluate(() => !document.querySelector('#gsb input') && !document.querySelector('#gmod') && !!document.querySelector('#ggroup')));
+  await away(page); await page.waitForTimeout(50);
+  const s1 = await list(page);
+  check('1 by state: Your turn, Working, Idle (paused in it), each in the order the sessions opened, with counts', JSON.stringify(s1) === JSON.stringify([{ k: 'Your turn', n: '1', rows: ['cc-alpha-web'] }, { k: 'Working', n: '1', rows: ['cc-alpha-api'] }, { k: 'Idle', n: '5', rows: ['cc-beta-data', 'cc-beta-infra', 'cc-gamma-x', 'cc-gamma-y', 'cc-gamma-z'] }]), s1);
+  check('1b only a waiting row has a second line, its question', (await page.$$eval('#gsb .fsnip', es => es.map(e => e.textContent))).join() === 'approve? [y/n]');
+  await emit(page, 'cc-gamma-z', { state: 'needs-you', snippet: 'ok?' });
+  check('2 a session that starts waiting moves to Your turn', (await list(page))[0].rows.join() === 'cc-alpha-web,cc-gamma-z');
+  await row(page, 'cc-beta-data').hover(); await page.mouse.move(100, 200);
+  await emit(page, 'cc-gamma-z', { state: 'idle', snippet: '' });
+  const h = await list(page), dot = await row(page, 'cc-gamma-z').locator('.gdot').getAttribute('data-state');
+  check('2b with the pointer over the list nothing moves, the dot is live', h[0].rows.join() === 'cc-alpha-web,cc-gamma-z' && dot === 'idle', { h, dot });
+  await away(page); await page.waitForTimeout(80);
+  check('2c the pointer leaves: the list catches up', (await list(page))[0].rows.join() === 'cc-alpha-web');
+  await page.mouse.move(100, 200); await page.mouse.move(100, 204); await emit(page, 'cc-gamma-z', { state: 'needs-you' });
+  const r0 = (await list(page))[0].rows.length; await page.waitForTimeout(4300);
+  check('2d a pointer left resting there holds it 4 s, not for good', r0 === 1 && (await list(page))[0].rows.length === 2);
+  await emit(page, 'cc-gamma-z', { state: 'idle' }); await away(page);
+  await page.click('#ggroup'); await away(page);
+  const g = await list(page);
+  check('3 by project: in the order their oldest session opened, the toggle pressed', g.map(x => x.k).join() === 'alpha,beta,gamma' && g[0].rows.join() === 'cc-alpha-api,cc-alpha-web' && await page.getAttribute('#ggroup', 'aria-pressed') === 'true', g);
+  await emit(page, 'cc-alpha-web', { state: 'idle' });
+  check('3b by project a state change moves nothing', (await list(page))[0].rows.join() === 'cc-alpha-api,cc-alpha-web');
+  check('4 no filter box and no modifier select in the sidebar (that lives on /system)', await page.evaluate(() => !document.querySelector('#gsb input') && !document.querySelector('#gmod')));
   await ctx.close();
 }
 async function persistMode() {
@@ -154,9 +170,10 @@ async function persistMode() {
   await page.evaluate(() => window.__grid.dispatch(s => ({ ...s, mod: 'alt' }))); await page.click('#ggroup');
   await page.waitForTimeout(400);
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('grid.v1')));
-  check('1 stored: two tabs, panes by name, mod alt, grouped false, no notice', stored.tabs.length === 2 && stored.tabs[0].panes.join() === 'cc-alpha-api,cc-alpha-web' && stored.mod === 'alt' && stored.grouped === false && !('notice' in stored), stored);
+  check('1 stored: two tabs, panes by name, mod alt, by project, no notice', stored.tabs.length === 2 && stored.tabs[0].panes.join() === 'cc-alpha-api,cc-alpha-web' && stored.mod === 'alt' && stored.byProj === true && !('notice' in stored), stored);
   await page.reload({ waitUntil: 'load' }); await page.waitForSelector('#grid');
   check('2 reload restores tabs, active tab and the modifier', (await tabs(page)).length === 2 && (await tabs(page))[1].on && (await st(page)).mod === 'alt');
+  await page.waitForTimeout(400); // past the save the mount itself makes
   await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('grid.v1')); s.tabs[0].panes.push('cc-dead'); s.tabs.push({ id: 't9', panes: ['cc-gone'], cols: [1], focus: 0, zoom: null }); localStorage.setItem('grid.v1', JSON.stringify(s)); });
   await page.reload({ waitUntil: 'load' }); await page.waitForSelector('#grid');
   check('3 names not in the fleet are dropped and reported; the empty tab is gone', (await tabs(page)).length === 2 && /dropped 2 ended sessions/.test(await page.locator('#gnotice').textContent()) && await page.evaluate(() => document.querySelectorAll('iframe[src*="cc-dead"], iframe[src*="cc-gone"]').length === 0));
@@ -203,9 +220,9 @@ async function dragMode() {
   await page.mouse.move(hb2.x + 3, hb2.y + 100); await page.mouse.down(); await page.mouse.move(hb2.x + 120, hb2.y + 100, { steps: 4 }); await page.mouse.move(hb2.x - 2000, hb2.y + 100, { steps: 6 }); await page.mouse.up();
   check('5 a drag past the edge leaves the column at the 160 px minimum', (await widths())[0] >= 160 && (await widths())[0] < 200, await widths());
   const sb = await page.locator('#gh-sb').boundingBox();
-  await page.mouse.move(sb.x + 3, sb.y + 200); await page.mouse.down(); await page.mouse.move(sb.x + 120, sb.y + 200, { steps: 6 }); await page.mouse.up();
-  check('6 the sidebar handle resizes the sidebar and the state', Math.abs((await st(page)).sidebar - 380) <= 4 && Math.abs((await page.locator('#gsb').boundingBox()).width - 380) <= 4, (await st(page)).sidebar);
-  await page.mouse.move(sb.x + 123, sb.y + 200); await page.mouse.down(); await page.mouse.move(sb.x + 900, sb.y + 200, { steps: 6 }); await page.mouse.up();
+  await page.mouse.move(sb.x + 2, sb.y + 200); await page.mouse.down(); await page.mouse.move(sb.x + 120, sb.y + 200, { steps: 6 }); await page.mouse.up();
+  check('6 the sidebar handle resizes the sidebar and the state', Math.abs((await st(page)).sidebar - sb.x - 120) <= 1 && Math.abs((await page.locator('#gsb').boundingBox()).width - sb.x - 120) <= 1, (await st(page)).sidebar);
+  await page.mouse.move(sb.x + 120, sb.y + 200); await page.mouse.down(); await page.mouse.move(sb.x + 900, sb.y + 200, { steps: 6 }); await page.mouse.up();
   check('7 clamped at 480', (await st(page)).sidebar === 480);
   await page.locator('#gh-sb').dblclick();
   check('8 double-click resets to 256', (await st(page)).sidebar === 256);
@@ -226,12 +243,12 @@ async function keysMode() {
   await row(page, 'cc-gamma-y').click({ modifiers: ['Shift'] });
   await page.waitForTimeout(200);
   check('1 every pane was told the modifier', await page.evaluate(() => [...document.querySelectorAll('iframe.gfr')].every(f => f.contentDocument.body.dataset.mod === 'win')));
-  await page.click('#gtabs'); // focus outside any terminal
-  await press('Control+Shift+Digit1');
-  check('2 Mod+1 switches to tab 1 and the keyboard goes to its terminal', (await tabs(page))[0].on && await typesInFocused());
-  await press('Control+Shift+ArrowDown'); // from inside tab 1's terminal now
-  check('3 Mod+↓ next tab', (await tabs(page))[1].on);
-  await press('Control+Shift+Digit3');
+  await blurAll(page); await away(page); // rows by state: web, api, data, infra, x, y, z
+  await press('Control+Shift+Digit2');
+  check('2 Mod+2 opens the second row and the keyboard goes to its terminal', (await tabs(page))[0].on && await typesInFocused());
+  await press('Control+Shift+ArrowDown'); // from inside that terminal now
+  check('3 Mod+↓ the next row', (await tabs(page))[1].on);
+  await press('Control+Shift+Digit5');
   const b4 = (await panes(page)).findIndex(p => p.on);
   await press('Control+Shift+ArrowRight');
   const a4 = (await panes(page)).findIndex(p => p.on);
@@ -254,20 +271,20 @@ async function keysMode() {
   await press('Control+Shift+KeyZ');
   // a chord sent from inside a terminal (the stub posts what the real page's forwarder posts)
   await page.frames().find(f => f.url().includes('cc-gamma-y')).evaluate(() => window.__send('tab:2'));
-  await page.waitForFunction(() => document.querySelector('#gtabs .gt.on')?.dataset.id === window.__grid.state().tabs[1].id);
-  check('7 a grid-key message from a pane switches tabs', (await tabs(page))[1].on);
+  await page.waitForFunction(() => window.__grid.state().tabs.at(-1).panes[0] === 'cc-alpha-api');
+  check('7 a grid-key message from a pane goes to that row', (await tabs(page))[0].on);
   await page.frames().find(f => f.url().includes('cc-beta-data')).evaluate(() => window.__send('close'));
-  await page.waitForFunction(() => document.querySelectorAll('#gtabs .gt').length === 2);
-  check('8 close from inside the only pane closes its tab', (await tabs(page)).length === 2);
+  await page.waitForFunction(() => window.__grid.state().tabs.length === 2);
+  check('8 close from inside the only pane closes its view', (await tabs(page)).length === 2);
   const s9 = await st(page);
   await press('Control+Shift+KeyS');
   check('9 Mod+S is not a chord (the filter box is gone): the state is unchanged', JSON.stringify(await st(page)) === JSON.stringify(s9));
-  await page.keyboard.press('Escape'); await page.click('#gtabs');
-  await page.keyboard.press('Digit2'); // opened order: alpha · api, web — row 2 is cc-alpha-web
+  await page.keyboard.press('Escape'); await blurAll(page);
+  await page.keyboard.press('Digit1');
   const s11 = await st(page);
-  check('11 plain 2 outside a terminal acts on the second sidebar row (as on /): its tab becomes active', s11.tabs.find(t => t.id === s11.active).panes.includes('cc-alpha-web'));
+  check('11 plain 1 outside a terminal opens the first row (as on /)', s11.tabs.find(t => t.id === s11.active).panes.includes('cc-alpha-web'));
   // dispatched straight at the shell's window: a real cross-origin postMessage to self would be dropped by the browser before onMsg ran
-  const other = s11.tabs.findIndex(t => t.id !== s11.active), key = `tab:${other + 1}`;
+  const other = s11.tabs.findIndex(t => t.panes[0] === 'cc-alpha-api'), key = 'tab:2';
   const sendAs = (origin, k) => page.evaluate(([o, k]) => dispatchEvent(new MessageEvent('message', { data: { t: 'grid-key', key: k }, origin: o })), [origin, key]);
   await sendAs('https://evil.example', key); await page.waitForTimeout(80);
   const s12 = await st(page);
@@ -276,35 +293,53 @@ async function keysMode() {
   check('12 a grid-key message from another origin is ignored (state unchanged; the same message from the shell origin does act)', other >= 0 && errors.length === 0 && s12.active === s11.active && s12.tabs.every((t, i) => t.id === s11.tabs[i].id && t.focus === s11.tabs[i].focus) && c12.active === s11.tabs[other].id, { key, before: s11.active, evil: s12.active, control: c12.active });
   await ctx.close();
 }
-async function tabsMode() {
+// one list: a split is a block in the sidebar, the bar and its Split list do the rest
+async function listMode() {
   const { ctx, page } = await open();
-  for (const n of ['cc-alpha-api', 'cc-beta-data', 'cc-gamma-x']) await row(page, n).click();
-  const ids0 = (await tabs(page)).map(t => t.id);
-  await mark(page);
-  const a = await page.locator('#gtabs .gt').nth(2).boundingBox(), b = await page.locator('#gtabs .gt').nth(0).boundingBox();
-  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2); await page.mouse.down(); await page.mouse.move(b.x + 4, b.y + a.height / 2, { steps: 8 }); await page.mouse.up();
-  const ids1 = (await tabs(page)).map(t => t.id);
-  check('1 dragging the third tab onto the left half of the first puts it first', ids1.join() === [ids0[2], ids0[0], ids0[1]].join(), [ids0, ids1]);
-  check('2 pane wrappers did not move: DOM order is still creation order, iframes not reloaded', await page.evaluate(ids => [...document.querySelectorAll('.gw')].map(w => w.dataset.tab).join() === ids.join() && [...document.querySelectorAll('iframe.gfr')].every(f => f.contentDocument?.body?.dataset.stub === '1'), ids0) && allKept(await kept(page)));
-  await page.waitForTimeout(400); // the layout is saved 250 ms after the last change
-  await page.reload({ waitUntil: 'load' }); await page.waitForSelector('#grid');
-  check('3 the order survives a reload', (await tabs(page)).map(t => t.id).join() === ids1.join());
-  await page.locator('#gtabs .gt').nth(1).click();
-  await page.keyboard.press('Control+Shift+Digit1');
-  check('4 a short press without movement is a click (no reorder)', (await tabs(page)).map(t => t.id).join() === ids1.join());
-  // merge: a tab dropped onto the panes joins the tab on screen (tab 1 is active after Mod+1)
-  const src = await page.locator('#gtabs .gt').nth(1).boundingBox(), gw = await page.locator('.gw:not([hidden])').boundingBox(), srcId = (await tabs(page))[1].id;
-  await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2); await page.mouse.down(); await page.mouse.move(gw.x + gw.width / 2, gw.y + gw.height / 2, { steps: 8 });
-  check('5 while a tab is dragged the panes show the drop target and iframes ignore the pointer', await page.evaluate(() => document.getElementById('grid').classList.contains('tabdrag') && getComputedStyle(document.querySelector('iframe.gfr')).pointerEvents === 'none'));
-  await page.mouse.up();
-  const s5 = await st(page), t5 = s5.tabs.find(t => t.id === s5.active);
-  check('6 dropped onto the panes: the dragged tab is gone, its pane is the active tab\'s second pane and focused, nothing else moved', s5.tabs.length === 2 && !s5.tabs.some(t => t.id === srcId) && s5.active === ids1[0] && t5.panes.length === 2 && t5.focus === 1 && (await panes(page)).length === 2 && !(await page.evaluate(() => document.getElementById('grid').classList.contains('drag'))), s5);
-  // the way back: the pane header's own-tab button, shown only while the tab holds more than one pane
-  check('7 a pane in a tab of two shows the own-tab button; a lone pane does not', await page.evaluate(() => document.querySelectorAll('.gw:not([hidden]) .gown').length === 2 && [...document.querySelectorAll('.gw[hidden] .gown')].length === 0));
-  await page.locator('.gw:not([hidden]) .gp').nth(1).locator('.gown').click();
-  const s7 = await st(page), t7 = s7.tabs.find(t => t.id === s7.active);
-  check('8 the pane moves to a new tab right after its old one, active, with the old tab back to one pane and no own-tab button', s7.tabs.length === 3 && s7.tabs[1].id === s7.active && t7.panes.length === 1 && s7.tabs[0].panes.length === 1 && (await panes(page)).length === 1 && await page.evaluate(() => document.querySelectorAll('.gown').length === 0), s7);
+  await row(page, 'cc-beta-data').click(); await mark(page);
+  check('1 a lone terminal: one bar, no dot, no close, Split in words', await page.evaluate(() => document.querySelectorAll('.gph').length === 1 && !document.querySelector('.gph :is(.gdot,.gclose,.gzoom)')) && (await page.textContent('.gsplit')) === 'Split');
+  await page.click('.gsplit'); await page.waitForTimeout(150);
+  const pick = await page.$$eval('#gpick:popover-open button', bs => bs.map(b => b.dataset.name));
+  check('2 Split lists every other session, the waiting one first, the keyboard on it', pick.length === 6 && pick[0] === 'cc-alpha-web' && pick[1] === 'cc-alpha-api' && !pick.includes('cc-beta-data') && await page.evaluate(() => document.activeElement?.dataset.name === 'cc-alpha-web'), pick);
+  await page.keyboard.press('Escape');
+  check('2b Escape closes it, nothing opened', await page.locator('#gpick:popover-open').count() === 0 && (await panes(page)).length === 1);
+  await page.click('.gsplit'); await page.click('#gpick [data-name="cc-alpha-web"]'); await away(page); await page.waitForTimeout(100);
+  const l3 = await list(page);
+  check('3 the pick opens beside, the keyboard in it, the first terminal not reloaded', (await panes(page)).map(p => p.name).join() === 'cc-beta-data,cc-alpha-web' && (await panes(page))[1].on && await page.evaluate(() => document.activeElement === document.querySelector('.gp.on iframe')) && (await kept(page))[0].mark);
+  check('4 the split is one block, in the group of its most urgent member; only the waiting one counts', l3[0].k === 'Your turn' && l3[0].n === '1' && l3[0].rows.join() === 'cc-beta-data,cc-alpha-web' && await page.locator('#gsb .gduo.on .gr').count() === 2, l3);
+  check('5 in a split every bar has its dot, split, zoom and remove', await page.evaluate(() => [...document.querySelectorAll('.gph')].every(h => ['.gdot', '.gsplit', '.gzoom', '.gclose'].every(q => h.querySelectorAll(q).length === 1))) && /waiting/.test(await page.locator('.gp.on .gph').innerText()));
+  await row(page, 'cc-gamma-x').click(); await away(page);
+  check('6 another session takes the screen; the block stays, unlit', (await panes(page)).length === 1 && await page.locator('#gsb .gduo').count() === 1 && await page.locator('#gsb .gduo.on').count() === 0);
+  await row(page, 'cc-beta-data').click();
+  check('7 a row of the block brings the split back with that terminal focused', (await panes(page)).length === 2 && (await panes(page))[0].on && await page.locator('#gsb .gr[aria-current]').count() === 1);
+  await row(page, 'cc-gamma-y').hover(); await row(page, 'cc-gamma-y').locator('.gadd').click();
+  check('8 Open beside on a row adds it', (await panes(page)).map(p => p.name).join() === 'cc-beta-data,cc-alpha-web,cc-gamma-y');
+  await page.locator('.gp[data-name="cc-gamma-y"] .gclose').click(); await page.locator('.gp[data-name="cc-alpha-web"] .gclose').click(); await away(page); await page.waitForTimeout(80);
+  check('9 removed from the split: the block is gone, both sessions are still in the list', (await panes(page)).length === 1 && await page.locator('#gsb .gduo').count() === 0 && (await list(page)).flatMap(g => g.rows).length === 7);
+  // a split across projects, by project
+  await row(page, 'cc-alpha-api').click({ modifiers: ['Shift'] }); await page.click('#ggroup'); await away(page);
+  check('10 by project a split across two goes first, as Side by side', (await list(page))[0].k === 'Side by side' && (await list(page))[0].rows.length === 2);
+  await page.click('#ggroup'); await away(page); await page.waitForTimeout(80);
+  // reorder: inside its group; onto another state's group is not a place
+  const drag = async (a, b) => { const x = await row(page, a).boundingBox(), y = await row(page, b).boundingBox(); await page.mouse.move(x.x + 40, x.y + 16); await page.mouse.down(); await page.mouse.move(x.x + 40, x.y + 30, { steps: 3 }); await page.mouse.move(y.x + 40, y.y + 16, { steps: 5 }); await page.mouse.up(); await away(page); await page.waitForTimeout(80); };
+  const idle = async () => (await list(page)).find(g => g.k === 'Idle').rows.join(), v0 = (await tabs(page)).length;
+  await drag('cc-gamma-z', 'cc-gamma-x');
+  check('11 a row dragged onto another in its group takes its place, nothing opens', await idle() === 'cc-beta-infra,cc-gamma-z,cc-gamma-x,cc-gamma-y' && (await tabs(page)).length === v0, await idle());
+  await drag('cc-gamma-y', 'cc-alpha-web');
+  check('12 dragged onto another state it goes back', await idle() === 'cc-beta-infra,cc-gamma-z,cc-gamma-x,cc-gamma-y', await idle());
+  // hidden list
+  await row(page, 'cc-gamma-x').click(); await page.click('#gsb .gsbt'); await page.waitForTimeout(100);
+  check('13 list hidden: the bar takes the show button, the dot and Next waiting', await page.evaluate(() => ['.gsbt', '.gdot', '.gnext'].every(q => document.querySelectorAll('.gph ' + q).length >= 1)) && /Next waiting: web/.test(await page.textContent('.gw:not([hidden]) .gnext')));
+  await page.click('.gw:not([hidden]) .gnext');
+  check('14 it goes there, and with nobody else waiting the button is gone', (await panes(page))[0].name === 'cc-alpha-web' && await page.locator('.gw:not([hidden]) .gnext').count() === 0);
+  check('15 no errors', errors.length === 0, errors);
   await ctx.close();
+  // motion: a row that changes group glides; its terminal is untouched
+  const m = await open({ motion: true });
+  await row(m.page, 'cc-alpha-api').click(); await away(m.page); await m.page.waitForTimeout(400);
+  await emit(m.page, 'cc-alpha-api', { state: 'needs-you', snippet: 'go?' });
+  check('16 a row that changes group glides to it', await row(m.page, 'cc-alpha-api').evaluate(e => e.getAnimations().some(a => a.effect.getKeyframes()[0].transform?.startsWith('translateY'))));
+  await m.ctx.close();
 }
 async function parkMode() {
   const { ctx, page } = await open();
@@ -316,9 +351,9 @@ async function parkMode() {
   await page.evaluate(() => { window.__now = 11 * 60 * 1000; window.__grid.sweep(); });
   await page.waitForFunction(() => document.querySelectorAll('iframe.gfr').length === 1);
   check('3 at 11 minutes the hidden tab is parked: one iframe left, the active tab untouched', (await page.evaluate(() => window.__grid.parked())).length === 1 && (await panes(page)).length === 1);
-  await page.locator('#gtabs .gt').nth(0).click();
+  await row(page, 'cc-alpha-api').click();
   await page.waitForFunction(() => document.querySelectorAll('iframe.gfr').length === 2);
-  check('4 clicking the parked tab remounts its pane (a fresh iframe, same name)', (await panes(page))[0].name === 'cc-alpha-api' && (await page.evaluate(() => window.__grid.parked())).length === 0);
+  check('4 clicking the row of a parked view remounts its pane (a fresh iframe, same name)', (await panes(page))[0].name === 'cc-alpha-api' && (await page.evaluate(() => window.__grid.parked())).length === 0);
   // the page hidden (a background browser tab, a lid closed with the box awake): visibilitychange is faked, the clock moved by the probe
   const vis = (state, at) => page.evaluate(([v, ms]) => { window.__now = ms; Object.defineProperty(document, 'visibilityState', { value: v, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, [state, at]);
   const sweepAt = ms => page.evaluate(m => { window.__now = m; window.__grid.sweep(); }, ms);
@@ -342,9 +377,9 @@ async function parkMode() {
   await page.waitForFunction(() => document.querySelectorAll('iframe.gfr').length === 1);
   const p7 = await panes(page), s7 = await st(page);
   check('7 back on screen: the active tab remounts at once (same name, a fresh iframe), the other stays parked until clicked', await parkedN() === 1 && p7.length === 1 && p7[0].name === 'cc-alpha-api' && s7.active === s7.tabs[0].id && await page.evaluate(() => !document.querySelector('.gw:not([hidden]) .gpark')), p7);
-  await page.locator('#gtabs .gt').nth(1).click();
+  await row(page, 'cc-beta-data').click();
   await page.waitForFunction(() => document.querySelectorAll('iframe.gfr').length === 2);
-  check('8 clicking the parked tab remounts it too; no errors', await parkedN() === 0 && errors.length === 0, errors);
+  check('8 clicking the row of a parked view remounts it too; no errors', await parkedN() === 0 && errors.length === 0, errors);
   await ctx.close();
 }
 async function leakMode() {
@@ -362,45 +397,46 @@ async function leakMode() {
     await page.keyboard.press('Control+Shift+ArrowRight'); await page.keyboard.press('Control+Shift+KeyZ'); await page.keyboard.press('Control+Shift+KeyZ');
     await page.keyboard.press('Control+Shift+Digit1'); await page.keyboard.press('Control+Shift+Digit2');
     await page.evaluate(() => { window.__now += 11 * 60 * 1000; window.__grid.sweep(); });                      // parks tab 1
-    await page.locator('#gtabs .gt').nth(0).click(); await page.waitForFunction(() => document.querySelectorAll('iframe.gfr').length === 6);
-    await page.locator('#gtabs .gt').nth(1).click();
-    const a = await page.locator('#gtabs .gt').nth(1).boundingBox(), b = await page.locator('#gtabs .gt').nth(0).boundingBox();
-    await page.mouse.move(a.x + a.width / 2, a.y + 10); await page.mouse.down(); await page.mouse.move(b.x + 4, b.y + 10, { steps: 4 }); await page.mouse.up();
-    await page.mouse.move(b.x + 10, b.y + 10); await page.mouse.down(); await page.mouse.move(a.x + a.width - 4, a.y + 10, { steps: 4 }); await page.mouse.up();
+    await row(page, 'cc-alpha-api').click(); await page.waitForFunction(() => document.querySelectorAll('iframe.gfr').length === 6);
+    await row(page, 'cc-beta-data').click();
+    await page.click('#ggroup'); await page.click('#ggroup');
+    await page.locator('.gw:not([hidden]) .gp.on .gsplit').click(); await page.keyboard.press('Escape');
   }
   await page.waitForTimeout(500);
   const after = await counters();
   check('2 after 20 cycles: same iframes, listeners within +20, DOM nodes within +200', after.frames === 6 && after.listeners - base.listeners <= 20 && after.nodes - base.nodes <= 200, { base, after });
-  while ((await tabs(page)).length) { await page.locator('#gtabs .gt').first().locator('.gx').click(); await page.waitForTimeout(50); } // close every tab through the UI
+  while ((await tabs(page)).length) { await page.keyboard.press('Control+Shift+KeyX'); await page.waitForTimeout(50); } // close every view from the keyboard
   await page.waitForTimeout(300);
   const empty = await counters();
   check('3 everything closed: no iframes, listeners within +20 and DOM nodes within +60 of the empty grid taken before the first tab', empty.frames === 0 && empty.listeners - empty0.listeners <= 20 && empty.nodes - empty0.nodes <= 60, { empty0, base, empty });
   check('4 no errors', errors.length === 0, errors);
   await ctx.close();
 }
-// the sidebar toggle (a screen share): the strip's first button, Mod+B from the shell or from inside a pane, persisted
+// the sidebar toggle (a screen share): its own button, the bar's once it is hidden, Mod+B from the shell or from inside a pane, persisted
 async function sidebarMode() {
   const { ctx, page } = await open();
   await page.evaluate(() => localStorage.setItem('grid.v1', JSON.stringify({ mod: 'win' })));
   await page.reload({ waitUntil: 'load' }); await page.waitForSelector('#grid');
   await row(page, 'cc-alpha-api').click(); await mark(page);
-  const shown = () => page.evaluate(() => ({ sb: document.getElementById('gsb').getClientRects().length > 0, state: window.__grid.state().sb, cols: getComputedStyle(document.getElementById('grid')).gridTemplateColumns.split(' ').length, main: document.getElementById('gmain').getBoundingClientRect().left | 0, mainW: document.getElementById('gmain').getBoundingClientRect().width | 0, paneW: document.querySelector('.gw:not([hidden]) .gp')?.getBoundingClientRect().width | 0 }));
+  const shown = () => page.evaluate(() => ({ sb: getComputedStyle(document.getElementById('gsb')).visibility === 'visible', state: window.__grid.state().sb, cols: getComputedStyle(document.getElementById('grid')).gridTemplateColumns.split(' ').length, main: document.getElementById('gmain').getBoundingClientRect().left | 0, mainW: document.getElementById('gmain').getBoundingClientRect().width | 0, paneW: document.querySelector('.gw:not([hidden]) .gp')?.getBoundingClientRect().width | 0 }));
   const s0 = await shown();
   check('1 shown by default: the card, three columns', s0.sb && s0.state === true && s0.cols === 3, s0);
-  await page.click('#gtabs .gsbt'); await page.waitForTimeout(100);
+  await page.click('#gsb .gsbt'); await page.waitForTimeout(100);
   const s1 = await shown();
-  check('2 the strip button hides it: no card, the panes take the whole width from the left edge, the keyboard goes to the pane', !s1.sb && s1.state === false && s1.cols === 1 && s1.main === 0 && s1.mainW === 1600 && s1.paneW === 1600 && await page.evaluate(() => document.activeElement === document.querySelector('.gw:not([hidden]) .gp.on iframe')), s1);
+  check('2 its button hides it: no card, the panes take the whole width from the left edge, the keyboard goes to the pane', !s1.sb && s1.state === false && s1.main === 0 && s1.mainW === 1600 && s1.paneW === 1600 && await page.evaluate(() => document.activeElement === document.querySelector('.gw:not([hidden]) .gp.on iframe')), s1);
   check('3 the pane was not reloaded', allKept(await kept(page)));
   await page.waitForTimeout(400); await page.reload({ waitUntil: 'load' }); await page.waitForSelector('#grid'); await page.waitForTimeout(200);
   const s2 = await shown();
   check('4 hidden survives a reload', !s2.sb && s2.state === false && s2.mainW === 1600, s2);
-  await page.mouse.click(700, 19); await page.keyboard.press('Control+Shift+KeyB'); await page.waitForTimeout(100); // the strip, outside any terminal
+  await page.mouse.click(700, 19); await page.keyboard.press('Control+Shift+KeyB'); await page.waitForTimeout(100); // the bar
   check('5 Mod+B in the shell shows it again', (await shown()).sb);
+  await page.click('#gsb .gsbt'); await page.click('.gw:not([hidden]) .gph .gsbt'); await page.waitForTimeout(100);
+  check('5b and so does the button in the bar', (await shown()).sb);
   await page.evaluate(() => document.querySelector('.gw:not([hidden]) .gp.on iframe').contentWindow.__send('sidebar')); await page.waitForTimeout(100);
   check('6 Mod+B from inside a pane hides it', !(await shown()).sb);
   await ctx.close();
 }
-// /grid?open=<name> (the home page's rows): that session as a tab, the keyboard in it, the query gone; an unknown name is ignored
+// /grid?open=<name> (the home page's rows): that session on screen, the keyboard in it, the query gone; an unknown name is ignored
 async function deeplinkMode() {
   const { ctx, page } = await open();
   await page.evaluate(() => localStorage.clear());
@@ -412,10 +448,10 @@ async function deeplinkMode() {
   check('3 a second ?open= adds a tab and keeps the first (persisted)', (await tabs(page)).length === 2 && (await panes(page))[0].name === 'cc-alpha-api');
   await page.goto(DASH + '/grid?open=cc-nope', { waitUntil: 'load' }); await page.waitForSelector('.gw:not([hidden]) .gp'); await page.waitForTimeout(150);
   check('4 an unknown session is ignored', (await tabs(page)).length === 2 && new URL(page.url()).search === '?open=cc-nope');
-  check('5 the strip nav carries the view switch (grid on, list -> /) and no Sessions link', await page.evaluate(() => { const n = document.querySelector('.gnav'); return n.querySelector('.vsw a.on')?.dataset.v === 'grid' && n.querySelector('.vsw a[data-v=list]')?.getAttribute('href') === '/' && ![...n.querySelectorAll('a')].some(a => a.textContent === 'Sessions'); }));
+  check('5 the sidebar carries the pages: Grid (here), List -> /, History, System, Device, Agents', (await page.$$eval('.gpages a', as => as.map(a => `${a.textContent}:${a.getAttribute('href')}`))).join() === 'Grid:null,List:/,History:/history,System:/system,Device:/device,Agents:/agents');
   await ctx.close();
 }
-// the strip's +: the terminal picker as a tab here (never a new browser tab); once /a/tab names a live session the pane becomes it
+// the +: the terminal picker as a pane here (never a new browser tab); once /a/tab names a live session the pane becomes it
 async function pickerMode() {
   const { ctx, page } = await open();
   let sess = '';
@@ -424,10 +460,10 @@ async function pickerMode() {
   await page.reload({ waitUntil: 'load' }); await page.waitForSelector('#grid');
   await row(page, 'cc-alpha-api').click(); await mark(page);
   const popups = []; ctx.on('page', p => popups.push(p));
-  await page.click('#gtabs .gnew'); await page.waitForTimeout(100);
+  await page.click('#gsb .gnew'); await page.waitForTimeout(100);
   const p1 = await panes(page), t1 = await tabs(page);
-  check('1 + opens the picker as a new active tab: one pane, the menu url with a tab id, no browser tab', t1.length === 2 && t1[1].on && t1[1].text === 'new session' && p1.length === 1 && p1[0].name === 'new:2' && /^\/term\/\?arg=menu&arg=&arg=[0-9a-f]{8}&v=3$/.test(p1[0].src) && !p1[0].ended && popups.length === 0, { p1, t1, popups: popups.length });
-  check('2 its header reads new session · picker, the keyboard is in it', await page.evaluate(() => { const h = document.querySelector('.gw:not([hidden]) .gp header'); return h.querySelector('b').textContent === 'new session' && h.querySelectorAll('span')[0].textContent === 'picker' && document.activeElement === document.querySelector('.gw:not([hidden]) .gp.on iframe'); }));
+  check('1 + opens the picker as a new active tab: one pane, the menu url with a tab id, no browser tab', t1.length === 2 && t1[1].on && p1.length === 1 && p1[0].name === 'new:2' && /^\/term\/\?arg=menu&arg=&arg=[0-9a-f]{8}&v=3$/.test(p1[0].src) && !p1[0].ended && popups.length === 0, { p1, t1, popups: popups.length });
+  check('2 its bar reads new session and can be closed, the keyboard is in it', await page.evaluate(() => { const h = document.querySelector('.gw:not([hidden]) .gp header'); return h.querySelector('b').textContent === 'new session' && !!h.querySelector('.gclose') && document.activeElement === document.querySelector('.gw:not([hidden]) .gp.on iframe'); }));
   check('3 the sidebar does not list it', (await page.$$('#gsb .gr')).length === FLEET.length);
   await page.waitForTimeout(2300);
   check('4 while /a/tab says nothing the pane stays a picker', (await panes(page))[0].name === 'new:2');
@@ -437,12 +473,12 @@ async function pickerMode() {
   const p2 = await panes(page);
   check('6 a live session renames the pane: attach url with a tab id, header label, state word', p2.length === 1 && p2[0].name === 'cc-beta-data' && /^\/term\/\?arg=attach&arg=cc-beta-data&arg=[0-9a-f]{8}&v=3$/.test(p2[0].src) && (await tabs(page)).length === 2, p2);
   check('7 the other tab was not reloaded', (await kept(page)).filter(k => k.name === 'cc-alpha-api').every(k => k.mark && k.loads === 1));
-  await page.click('#gtabs .gnew'); await page.waitForTimeout(100); sess = 'cc-alpha-api'; await page.waitForTimeout(2300);
+  await page.click('#gsb .gnew'); await page.waitForTimeout(100); sess = 'cc-alpha-api'; await page.waitForTimeout(2300);
   const t3 = await tabs(page), p3 = await panes(page);
   check('8 a picker landing in a session open elsewhere: that pane closes, the picker tab is the session now', t3.length === 2 && p3.length === 1 && p3[0].name === 'cc-alpha-api' && (await st(page)).tabs.map(t => t.panes.join()).join() === 'cc-beta-data,cc-alpha-api', { t3, p3 });
-  await page.click('#gtabs .gnew'); await page.waitForTimeout(400); sess = '';
+  await page.click('#gsb .gnew'); await page.waitForTimeout(400); sess = '';
   await page.reload({ waitUntil: 'load' }); await page.waitForSelector('#grid'); await page.waitForTimeout(200);
-  check('9 a reload drops an open picker silently', (await tabs(page)).length === 2 && !(await page.$eval('#gtabs', e => e.textContent)).includes('dropped'), await tabs(page));
+  check('9 a reload drops an open picker silently', (await tabs(page)).length === 2 && !(await page.$eval('#gnotice', e => e.textContent)).includes('dropped'), await tabs(page));
   await ctx.close();
 }
 // the row's × asks before it kills (the list view's Kill -> Kill It): cancel and Escape keep it, Kill It posts /a/kill and closes its pane;
@@ -467,8 +503,6 @@ async function killMode() {
     await page.mouse.move(a.x + 40, a.y + 10); await page.mouse.down(); await page.mouse.move(a.x + 80, a.y + 30, { steps: 4 }); await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 6 }); await page.mouse.up(); await page.waitForTimeout(150); };
   await dragTo('cc-beta-data', '.gw:not([hidden])');
   check('7 dragging a row onto the panes splits it beside them', (await tabs(page)).length === 1 && (await panes(page)).map(p => p.name).join() === 'cc-alpha-api,cc-beta-data');
-  await dragTo('cc-gamma-x', '#gtabs .gts');
-  check('8 dragging a row onto the strip opens it as a tab', (await tabs(page)).length === 2 && (await panes(page)).map(p => p.name).join() === 'cc-gamma-x');
   await row(page, 'cc-alpha-api').click();
   check('9 a plain click after a drag still opens normally', (await tabs(page))[0].on);
   await ctx.close();
@@ -476,11 +510,12 @@ async function killMode() {
 async function svcMode() {
   // a tmux session with no claude in it (2026-10-14: links-cec's `cecqa` read as a second links-cec session)
   const SVC = { ...fx('cecqa', 'cecqa', '', 'alpha', 'idle', 5), kind: 'service', closeAt: 0, wins: [{ n: 'main', up: false }, { n: 'adminapi', up: true }, { n: 'webadmin', up: true }] };
-  const DB = { ...fx('cecdb', 'cecdb', '', 'alpha', 'idle', 50), kind: 'service', closeAt: T + 7 * 60_000 - 1000, wins: [{ n: 'mongo', up: false }] };
+  const DB = { ...fx('cecdb', 'cecdb', '', 'alpha', 'idle', 50), kind: 'service', closeAt: Date.now() + 7 * 60_000 - 1000, wins: [{ n: 'mongo', up: false }] };
   const { ctx, page } = await open({ fleet: [...FLEET, SVC, DB] });
   const shot = async n => process.env.SHOT && page.locator('#gsb').screenshot({ path: `${process.env.SHOT}/svc-${n}.png` });
+  await page.click('#ggroup'); await away(page);
   await shot('grouped');
-  const g = await page.$$eval('#gsb details.gg', ds => ds.map(d => ({ proj: d.dataset.proj, rows: [...d.querySelectorAll('.gr')].map(r => r.dataset.name) })));
+  const g = await page.$$eval('#gsb details.gg', ds => ds.map(d => ({ proj: d.dataset.k, rows: [...d.querySelectorAll('.gr')].map(r => r.dataset.name) })));
   check('1 services sit in their project group, below the agents', g[0].proj === 'alpha' && g[0].rows.join() === 'cc-alpha-api,cc-alpha-web,cecqa,cecdb', g);
   const r = row(page, 'cecqa');
   check('2 it reads as a service: its tmux name, one tag per window, no state glyph, no state word, no rename',
@@ -495,13 +530,13 @@ async function svcMode() {
   await r.click();
   check('3 not clickable: a click opens no tab, the row takes no focus', (await st(page)).tabs.length === 0 && await r.getAttribute('tabindex') === null);
   await page.click('#ggroup');
-  const flat = await page.$$eval('#gsb .glist > *', es => es.map(e => e.dataset.name || e.textContent.trim()));
-  check('4 flat: the agents first, then a services heading, then the service', flat.slice(-3).join() === 'services,cecqa,cecdb' && flat[0] === 'cc-alpha-api' && flat.length === 10, flat);
+  const flat = await list(page);
+  check('4 by state: a Services group of their own, last', flat.at(-1).k === 'Services' && flat.at(-1).rows.join() === 'cecqa,cecdb' && flat[0].rows[0] === 'cc-alpha-web', flat);
   await shot('flat');
-  check('5 flat: no elbow, there is no agent row above to hang from', await row(page, 'cecqa').evaluate(e => getComputedStyle(e, '::before').display === 'none'));
+  check('5 by state: no elbow, there is no agent row above to hang from', await row(page, 'cecqa').evaluate(e => getComputedStyle(e, '::before').display === 'none'));
   await ctx.close();
 }
-const RUN = { open: openMode, groups: groupsMode, persist: persistMode, ended: endedMode, phone: phoneMode, drag: dragMode, keys: keysMode, tabs: tabsMode, park: parkMode, leak: leakMode, sidebar: sidebarMode, deeplink: deeplinkMode, picker: pickerMode, kill: killMode, svc: svcMode };
+const RUN = { open: openMode, groups: groupsMode, persist: persistMode, ended: endedMode, phone: phoneMode, drag: dragMode, keys: keysMode, list: listMode, park: parkMode, leak: leakMode, sidebar: sidebarMode, deeplink: deeplinkMode, picker: pickerMode, kill: killMode, svc: svcMode };
 for (const m of mode === 'all' ? Object.keys(RUN) : [mode]) { cur = m; if (RUN[m]) await RUN[m](); else console.log(`SKIP ${m} (added by a later task)`); }
 await browser.close();
 console.log(bad ? `grid-check: ${bad} FAIL` : 'grid-check: all pass');
