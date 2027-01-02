@@ -14,7 +14,7 @@ For a single pass use `codex:adversarial-review` instead.
 1. Copy `scripts/lanes.env.example` to `lanes.env` and `scripts/Dockerfile.example` to `Dockerfile` in a scratch directory, then add the project's tools. On macOS (or any non-Linux host), uncomment `npm install -g @openai/codex` in `Dockerfile` and set `CODEX_BIN=in-image` in `lanes.env` (host binaries only bind-mount on Linux).
 2. `bash <this skill>/scripts/lanes.sh limits`, then `up`, then `check` (`help` lists the rest). Use these scripts rather than writing your own: the flags, the seal, resuming and reading failures are tried out. Codex on the host could read the owner's keys; in a lane it sees its copy and its own sign-in, and reaches only its model.
 3. Lanes, each a reviewer with its own memory: `access`, `data`, `clients`, `tests`, as far as the project has them, and `fresh`, which stays unused until the others agree.
-4. Fixes go on a branch of their own, in a worktree with a container (`lanes.sh box <name> <dir>`). The user's branch and checkout stay as they are.
+4. Fixes go on a branch of their own, in a worktree with a container (`lanes.sh box <name> <dir>`). With PREPARE set, a box that is gone is replaced by a new worktree, not by a second box in the old one: PREPARE runs on this machine and would run what a patch left there. The user's branch and checkout stay as they are.
 
 ## A round
 

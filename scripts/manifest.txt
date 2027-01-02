@@ -307,6 +307,7 @@ scripts/capability-coverage.mjs
 scripts/chat-stream-utf8-check.mjs
 scripts/chat-view-check.mjs
 scripts/chat-view-coverage.mjs
+scripts/codex-lanes-check.sh
 scripts/contract-check.mjs
 scripts/csp-admits.mjs
 scripts/deploy-dashboard.sh
