@@ -231,3 +231,18 @@ Recorded in `docs/qa/` like the mobile gates.
 5. Tab drag-reorder; zoom; ended overlay; parking of hidden tabs and of the hidden page (10 min).
 6. Probe `grid-check.mjs` including the `leak` mode, manifest, run.sh and CI wiring; budgets green.
 7. ARCHITECTURE §2 route list and a ledger row; manual gate record; deploy from branch, verify live, merge.
+
+## 11. One list (2027-01-02, replaces the tab strip)
+
+The strip and the sidebar were two lists of the same sessions. The strip is gone; sections above that describe tabs in
+the UI are history. `tabs` stays the name of the internal views (1–6 panes) in `state.mjs`.
+
+- **Sidebar = where you go.** Groups by state (Your turn, Working, Idle; services last) or, with the folder toggle, by
+  project (`byProj`; the old `grouped` field is ignored). A split is one block, in the group of its most urgent
+  member; by project, a split across projects goes first as "Side by side". The pages sit at the sidebar's foot.
+- **Bar = which terminal this is.** One per terminal. It states the session's state only in a split or with the
+  sidebar hidden, when it also takes the show button and "Next waiting".
+- **Order holds under the hand:** pointer or keyboard focus in the list freezes the groups until it leaves or rests 4 s.
+- **Cap:** a 10th view drops the least recently shown one (single views before splits). Splitting with a session that is
+  open in another view moves it here; that terminal reloads.
+- Chords: 1–9 and ↑ ↓ walk the sidebar's rows. Probe mode `list` replaces `tabs`.

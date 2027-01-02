@@ -291,8 +291,8 @@ async function links() {
     const len0 = await d.page.evaluate(() => history.length);
     await d.page.goto(base, { waitUntil: 'load' }); await d.page.waitForSelector('#grid'); await d.page.waitForTimeout(100);
     check('0e / with the grid remembered lands on /grid, in place (no extra history entry)', new URL(d.page.url()).pathname === '/grid' && (await d.page.evaluate(() => history.length)) === len0 + 1, { len0, now: await d.page.evaluate(() => history.length) });
-    await d.page.click('.gnav .vsw a[data-v=list]'); await d.page.waitForSelector('#app h1[data-view=sessions]', { state: 'attached' }); await d.page.waitForTimeout(150);
-    check('0f the grid\'s switch `list` comes back to / and stays', new URL(d.page.url()).pathname === '/' && (await d.page.evaluate(() => localStorage.getItem('mows.view'))) === 'list' && (await d.page.evaluate(() => document.querySelector('.sect .vsw a.on')?.dataset.v)) === 'list');
+    await d.page.click('.gpages a[data-p=List]'); await d.page.waitForSelector('#app h1[data-view=sessions]', { state: 'attached' }); await d.page.waitForTimeout(150);
+    check('0f the grid\'s List page comes back to / and stays', new URL(d.page.url()).pathname === '/' && (await d.page.evaluate(() => localStorage.getItem('mows.view'))) === 'list' && (await d.page.evaluate(() => document.querySelector('.sect .vsw a.on')?.dataset.v)) === 'list');
     await d.ctx.close();
   }
   const { ctx, page } = await open({ w: 1000 }); // a fine pointer below 1024 px: the terminal document in a named window, as before

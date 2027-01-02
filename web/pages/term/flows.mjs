@@ -2,7 +2,7 @@
 // and its /workflows overlay takes the terminal over, so this page asks the dashboard instead: /app/workflows.json
 // (infra/dashboard/routes/workflows.mjs), every POLL while the page is visible. A badge on the key bar's ⋯ (term.mjs puts it there) counts
 // what is running; ⋯ opens the menu sheet, whose top block (box) lists the runs still running with their agents, then the background agents
-// (Agent calls) still running with what each is doing. What has ended is not listed: a day of finished runs buried the live one (2026-10-28). Not a pill over the terminal: that covered Claude's
+// (Agent calls) still running with what each is doing. What has ended is not listed, but for the last run when none runs: a day of finished runs buried the live one (2026-10-28). Not a pill over the terminal: that covered Claude's
 // text (2026-10-26). A tap goes deeper in the same block, Claude's /workflows view laid out for a phone: a run shows its description, its
 // phases with their counts and under each its agents (model, tokens, time); an agent shows its result once it ends and what it did, newest
 // first (?agent=). The rest of the sheet steps aside (term.css); ‹ goes back a level, the next open starts at the list (home). Touch only.
@@ -102,8 +102,11 @@ export function flows(on) {
       return `${r.phase || 'starting'}${pi >= 0 ? ` (${pi + 1}/${r.phases.length})` : ''} · ${done}/${r.agents.length} agents`;
     };
     const live = runs.filter(r => r.status === 'running'), busy = agents.filter(a => a.state === 'running');
-    box.hidden = !sel && !live.length && !busy.length && !shells.length;
-    if (!sel) box.replaceChildren(...live.map(r => el('div', { className: 'run ' + r.status, 'data-run': r.id, role: 'button' },
+    // nothing running: the last run that ended stays listed (runs come newest first), so its detail is still a tap away (2026-12-24: a
+    // finished run vanished from the sheet). Only one: a day of finished runs buried the live one (2026-10-28). The badge counts live only
+    const shown = live.length ? live : runs.slice(0, 1);
+    box.hidden = !sel && !shown.length && !busy.length && !shells.length;
+    if (!sel) box.replaceChildren(...shown.map(r => el('div', { className: 'run ' + r.status, 'data-run': r.id, role: 'button' },
       el('div', { className: 'rh' }, el('b', {}, r.name, el('em', {}, '›')), el('small', {}, line(r))),
       el('ul', {}, ...r.agents.map(a => el('li', { className: a.state }, el('i', {}, MARK[a.state] || '·'), el('span', {}, a.label), el('small', {}, a.phase)))))),
     busy.length ? el('div', { className: 'run ags' },
