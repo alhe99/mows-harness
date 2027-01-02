@@ -12,7 +12,8 @@
 #   show <lane> <tag>      the answer as Markdown (or why there is none)
 #   status                 last verdict and commit of every lane, and whether all agree on the synced commit
 #   sync <ref>             put every lane on a new commit of the repository
-#   box <name> <dir>       a container without Codex for a directory of yours: run reviewers' patches there
+#   box <name> <dir>       a container without Codex for a worktree of yours: run reviewers' patches there. It works on a
+#                          copy, which every sh brings up to date; nothing it writes comes back
 #   sh <name> <command>    run a command in a lane or box
 #   down                   remove containers, network and the copies of the Codex sign-in; keep reports
 set -euo pipefail
@@ -54,6 +55,8 @@ image_has_codex() {
 
 lane() { case " $LANES " in *" $1 "*) ;; *) die "no lane '$1' in LANES ($LANES)" ;; esac; }
 
+# A lane writes to its work, home and io, and a link planted there would lead this machine astray. So nothing is written or read
+# there by name: what this machine keeps (prompts, answers, patches) is in log, which no container sees.
 # A reviewer can change .git/config and hooks in its copy, so once it has run, git runs only in its container.
 in_lane() { docker start "$PRE-$1" >/dev/null; docker exec "$PRE-$1" sh -ec "$2"; }
 
@@ -157,17 +160,19 @@ up() {
   # shellcheck disable=SC2048
   for l in ${*:-$LANES}; do
     lane "$l"; d=$DIR/$l
-    # After a down, a lane goes on with its copy, its thread and its reports.
-    if [ ! -d "$d/work" ]; then
-      mkdir -p "$d/io/repro" "$d/home"; chmod 700 "$d/home"
-      git clone -q --no-hardlinks "$DIR/mirror" "$d/work"
-      git -C "$d/work" remote remove origin
-      git -C "$d/work" checkout -q --detach
-      git -C "$d/work" config user.name reviewer; git -C "$d/work" config user.email reviewer@localhost
-    fi
+    ! docker container inspect "$PRE-$l" >/dev/null 2>&1 || die "'$l' is already up"
+    # After a down, a lane goes on with its thread and its reports, but on a new copy: PREPARE runs in it on this machine,
+    # and must not run what a reviewer left there.
+    rm -rf "$d/work"
+    mkdir -p "$d/home" "$d/log/repro"; chmod 700 "$d/home"
+    [ -d "$d/io" ] || mkdir -p "$d/io/repro"
+    git clone -q --no-hardlinks "$DIR/mirror" "$d/work"
+    git -C "$d/work" remote remove origin
+    git -C "$d/work" checkout -q --detach
+    git -C "$d/work" config user.name reviewer; git -C "$d/work" config user.email reviewer@localhost
     install -m 600 ~/.codex/auth.json "$d/home/auth.json" # preflight-allow: under DIR, not a home path
-    cp "$HERE/first.schema.json" "$HERE/next.schema.json" "$d/io/"
     contain "$l" "$d/work" -v "$d/home:/codex-home" -v "$d/io:/io" -v "$DIR/mirror:/mirror:ro" \
+      -v "$HERE/first.schema.json:/schema/first.json:ro" -v "$HERE/next.schema.json:/schema/next.json:ro" \
       "${codex_args[@]}" -e CODEX_HOME=/codex-home \
       -e HTTPS_PROXY=http://proxy:3128 -e HTTP_PROXY=http://proxy:3128
     echo "$l up at $(cut -c1-12 "$DIR/commit")"
@@ -178,8 +183,32 @@ box() {
   [ -d "${2:-}" ] || die "usage: box <name> <dir>"
   case " $LANES proxy " in *" $1 "*) die "'$1' is taken" ;; esac
   docker container inspect "$PRE-proxy" >/dev/null 2>&1 || die "run up first"
-  contain "$1" "$(abs_path "$2")"
-  echo "$PRE-$1: edit and use git in $2 on this machine, run code with: sh $1 '<command>'"
+  local dir b=$DIR/.boxes/$1; dir=$(abs_path "$2")
+  git -C "$dir" rev-parse -q --verify HEAD >/dev/null || die "$dir is not a git worktree"
+  ! docker container inspect "$PRE-$1" >/dev/null 2>&1 || die "'$1' is already up"
+  # Reviewers' patches run in a box, so it never sees $dir: git there obeys hooks and settings that code in the box could write.
+  # It gets a copy, made from the commit so that PREPARE does not meet a patch that is only applied; sh brings the rest over.
+  rm -rf "$b"; mkdir -p "$b/work"; echo "$dir" >"$b/dir"
+  git -C "$dir" archive HEAD | tar -xf - -C "$b/work"
+  contain "$1" "$b/work"
+  git -C "$dir" ls-tree -rz --name-only HEAD | docker exec -i "$PRE-$1" sh -c 'cat >/tmp/.synced'
+  echo "$PRE-$1: edit and use git in $2 on this machine, run code with: sh $1 '<command>' (what it writes stays in the box)"
+}
+
+# The files of a box's directory as they are now, ignored ones left out. Unpacked inside, where a planted link leads nowhere.
+fill_box() {
+  local dir; dir=$(cat "$DIR/.boxes/$1/dir"); docker start "$PRE-$1" >/dev/null
+  git -C "$dir" ls-files -coz --exclude-standard | docker exec -i "$PRE-$1" sh -ec \
+    'cat >/tmp/.new; [ ! -s /tmp/.synced ] || xargs -0 rm -f -- </tmp/.synced; mv /tmp/.new /tmp/.synced'
+  git -C "$dir" ls-files -coz --exclude-standard | python3 -I -c '
+import os, sys, tarfile
+os.chdir(sys.argv[1]); root = os.path.realpath(b".")
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+    for name in sorted(set(filter(None, sys.stdin.buffer.read().split(b"\0")))):
+        parent = os.path.dirname(name) # a patch may have made it a link to somewhere else on this machine
+        if os.path.lexists(name) and os.path.realpath(parent or b".") == os.path.join(root, parent).rstrip(b"/"):
+            tar.add(os.fsdecode(name), recursive=False)
+' "$dir" | docker exec -i "$PRE-$1" tar -xof - -C /work
 }
 
 check() {
@@ -196,8 +225,10 @@ check() {
 
 start() {
   lane "$1"; [ -f "${3:-}" ] || die "usage: start <lane> <tag> <prompt-file>"
-  local io=$DIR/$1/io thread=$DIR/$1/thread used args=() kind=first
-  [ ! -e "$io/$2.jsonl" ] || die "tag '$2' is taken in lane '$1'"
+  local io=$DIR/$1/io log=$DIR/$1/log thread=$DIR/$1/thread used args=() kind=first
+  case $2 in '' | *[!A-Za-z0-9._-]*) die "a tag is letters, digits, dot, dash and underscore" ;; esac
+  [ -d "$log" ] || die "lane '$1' is from an older version of this script: down, then up"
+  [ ! -e "$log/$2.jsonl" ] || die "tag '$2' is taken in lane '$1'"
   mkdir "$DIR/$1/running" 2>/dev/null || die "lane '$1' is running (if it is not: rmdir $DIR/$1/running)"
   # shellcheck disable=SC2064
   trap "rmdir '$DIR/$1/running'" EXIT
@@ -207,24 +238,27 @@ start() {
   fi
   # What an interrupted run left behind must not be reviewed as if it were the code.
   in_lane "$1" "git fetch -q /mirror review && git checkout -q -f --detach FETCH_HEAD && git clean -fdq"
-  cp "$DIR/commit" "$io/$2.commit"; cp "$3" "$io/$2.prompt.md"
+  cp "$DIR/commit" "$log/$2.commit"; cp "$3" "$log/$2.prompt.md"
   [ ! -s "$thread" ] || args=(resume "$(cat "$thread")")
   # The first answer lists findings; every later one also answers for the earlier ones.
-  [ -z "$(find "$io" -name '*.out.json' -size +0)" ] || kind=next
+  [ -z "$(find "$log" -name '*.out.json' -size +0)" ] || kind=next
   # Codex's own sandbox is off because the container is the sandbox. Never do this outside one.
   # shellcheck disable=SC2016
   docker exec -i "$PRE-$1" sh -c '"$CODEX" exec "$@"' codex ${args[@]+"${args[@]}"} \
-    --output-schema "/io/$kind.schema.json" --json --ignore-user-config -m "$MODEL" --effort "$EFFORT" \
+    --output-schema "/schema/$kind.json" --json --ignore-user-config -m "$MODEL" --effort "$EFFORT" \
     --dangerously-bypass-approvals-and-sandbox -o "/io/$2.out.json" - \
-    <"$io/$2.prompt.md" >"$io/$2.jsonl" 2>&1 || true
-  [ -s "$thread" ] || sed -n 's/.*"thread.started","thread_id":"\([^"]*\)".*/\1/p' "$io/$2.jsonl" | head -n 1 >"$thread"
-  # A refused first run leaves nothing worth resuming.
-  if [ $kind = first ] && [ ! -s "$io/$2.out.json" ] && grep -q 'flagged for' "$io/$2.jsonl"; then rm -f "$thread"; fi
+    <"$log/$2.prompt.md" >"$log/$2.jsonl" 2>&1 || true
   docker stop -t 2 "$PRE-$1" >/dev/null
+  # The lane stands still now. Take its answer and patches over, regular files only (find does not follow links).
+  find "$io" -maxdepth 1 -type f -name "$2.out.json" -exec cp {} "$log/" \;
+  find "$io/repro" -maxdepth 1 -type f -exec cp {} "$log/repro/" \; 2>/dev/null || true # the lane may have removed it
+  [ -s "$thread" ] || sed -n 's/.*"thread.started","thread_id":"\([^"]*\)".*/\1/p' "$log/$2.jsonl" | head -n 1 >"$thread"
+  # A refused first run leaves nothing worth resuming.
+  if [ $kind = first ] && [ ! -s "$log/$2.out.json" ] && grep -q 'flagged for' "$log/$2.jsonl"; then rm -f "$thread"; fi
   show "$1" "$2"
 }
 
-show() { lane "$1"; python3 -I "$HERE/show.py" "$DIR/$1/io" "$2"; }
+show() { lane "$1"; python3 -I "$HERE/show.py" "$DIR/$1/log" "$2"; }
 
 # shellcheck disable=SC2086
 status() { python3 -I "$HERE/show.py" "$DIR" status $LANES; }
@@ -247,12 +281,12 @@ down() {
   [ -z "$ids" ] || docker rm -f $ids >/dev/null
   docker network rm "$NET" >/dev/null 2>&1 || true
   rm -f "$DIR"/*/home/auth.json # preflight-allow: under DIR, not a home path
-  echo "removed; reports are still in $DIR/<lane>/io, and the image $PRE is left"
+  echo "removed; reports are still in $DIR/<lane>/log, and the image $PRE is left"
 }
 
 cmd=$1; shift
 case $cmd in
   limits | up | box | check | start | show | status | sync | down) "$cmd" "$@" ;;
-  sh) [ $# -ge 2 ] || die "usage: sh <name> <command>"; l=$1; shift; in_lane "$l" "$*" ;;
+  sh) [ $# -ge 2 ] || die "usage: sh <name> <command>"; l=$1; shift; [ ! -e "$DIR/.boxes/$l" ] || fill_box "$l"; in_lane "$l" "$*" ;;
   *) die "unknown command '$cmd'; try help" ;;
 esac
