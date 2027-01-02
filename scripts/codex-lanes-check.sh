@@ -80,4 +80,8 @@ lanes sh fix true
 git -C "$T/box" status --porcelain >s2; git -C "$T/box" commit -qam after
 ok '10 nothing a box writes reaches the worktree or the git of this machine' 'cmp -s s1 s2 && [ ! -e pwned ] && [ ! -e box/lib ] && [ "$(cat "box/new file")" = new ]'
 ok '10b and the next sh puts the real files back' 'lanes sh fix "grep -q new \"new file\" && test -f setup.sh"'
+mkdir "$T/box/conf" "$T/hostdir"; echo mine >"$T/box/conf/key"; git -C "$T/box" add conf; git -C "$T/box" commit -qm conf
+echo 'host secret' >"$T/hostdir/key"; rm -r "$T/box/conf"; ln -s "$T/hostdir" "$T/box/conf" # what git apply of a patch can leave
+lanes sh fix 'cat conf/key; grep -r "host secret" . ' >r4.txt 2>&1 || true
+ok '11 a tracked directory turned into a link does not bring files of this machine into the box' '! grep -q "host secret" r4.txt && lanes sh fix "test -L conf"'
 [ $BAD = 0 ] && echo 'codex-lanes-check: all pass' || { echo 'codex-lanes-check: FAIL'; exit 1; }

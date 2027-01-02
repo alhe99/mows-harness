@@ -202,10 +202,12 @@ fill_box() {
     'cat >/tmp/.new; [ ! -s /tmp/.synced ] || xargs -0 rm -f -- </tmp/.synced; mv /tmp/.new /tmp/.synced'
   git -C "$dir" ls-files -coz --exclude-standard | python3 -I -c '
 import os, sys, tarfile
-os.chdir(sys.argv[1])
+os.chdir(sys.argv[1]); root = os.path.realpath(b".")
 with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
     for name in sorted(set(filter(None, sys.stdin.buffer.read().split(b"\0")))):
-        if os.path.lexists(name): tar.add(os.fsdecode(name), recursive=False)
+        parent = os.path.dirname(name) # a patch may have made it a link to somewhere else on this machine
+        if os.path.lexists(name) and os.path.realpath(parent or b".") == os.path.join(root, parent).rstrip(b"/"):
+            tar.add(os.fsdecode(name), recursive=False)
 ' "$dir" | docker exec -i "$PRE-$1" tar -xof - -C /work
 }
 
